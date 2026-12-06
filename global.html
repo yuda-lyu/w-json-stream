@@ -140,7 +140,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line218">line 218</a>
+        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line240">line 240</a>
     </li></ul></dd>
     
 
@@ -211,13 +211,16 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>JSON反序列化的stream</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>JSON反序列化的stream</p>
+<p>失敗之通道: 輸入結束時JSON尚未完整(截斷)、或遇尾隨逗號(如[1,])、值缺漏(如{&quot;a&quot;:})、不合JSON文法之數字(如1.)等無效內容時, 發出error事件(截斷時原版不發error); 未監聽error事件時依EventEmitter慣例拋出
+串流特性之寬鬆(已知差異, 與parse、parseByStream不同): 允許多個根值串接(如{&quot;a&quot;:1}{&quot;b&quot;:2})、不檢查\u跳脫之十六進位位數(jsonparse特性)、
+前導零整數(如007)與無法精確表示之大整數字面值(如12345678901234567890)以字串送出、孤立代理字元轉為U+FFFD</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line107">line 107</a>
+        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line130">line 130</a>
     </li></ul></dd>
     
 
@@ -398,7 +401,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line201">line 201</a>
+        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line223">line 223</a>
     </li></ul></dd>
     
 
@@ -543,6 +546,254 @@
 
     
 
+    <h4 class="name" id="parse"><span class="type-signature"></span>parse<span class="signature">(path<span class="signature-attributes">opt</span>, map<span class="signature-attributes">opt</span>, onRoot<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Stream}</span></h4>
+
+    
+
+
+
+
+<dl class="details">
+    
+    <dt class="tag-description">Description:</dt>
+    <dd class="tag-description"><ul class="dummy"><li><p>建立JSON解析stream, 修改自JSONStream, 相對原版之修改(皆為對無效輸入由放行改為報錯, 或供parseByStream取單一根值):
+(1)輸入結束時若JSON尚未完整(字串/陣列/物件未閉合, 字面值或數字不完整)則發error, 原版只發data與end而無error;
+(2)嚴格化jsonparse放行之無效JSON: 尾隨逗號(如[1,]、{&quot;a&quot;:1,})、值缺漏(如{&quot;a&quot;:})、不合JSON文法之數字(如1.、-.5);
+(3)字串片段(stream.write(string))各自轉為UTF-8位元組, 結尾之高代理暫存至下一片段併入, 不切開代理對(Buffer片段由jsonparse處理跨片段之多位元組字元);
+(4)第3參數onRoot: 每完成一個根值(含0、false、空字串、null等假值)即以該值呼叫, 供取得整個根值而不依賴path(path為null時data只會送出真值之根)</p></li></ul></dd>
+    
+
+    
+    <dt class="tag-source">Source:</dt>
+    <dd class="tag-source"><ul class="dummy"><li>
+        <a href="JSONStream.mjs.html">JSONStream.mjs</a>, <a href="JSONStream.mjs.html#line34">line 34</a>
+    </li></ul></dd>
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+</dl>
+
+
+
+
+
+
+
+
+
+
+
+
+
+    <h5 class="h5-parameters">Parameters:</h5>
+    
+
+<table class="params">
+    <thead>
+    <tr>
+        
+        <th>Name</th>
+        
+
+        <th>Type</th>
+
+        
+        <th>Attributes</th>
+        
+
+        
+
+        <th class="last">Description</th>
+    </tr>
+    </thead>
+
+    <tbody>
+    
+
+        <tr>
+            
+                <td class="name"><code>path</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+|
+
+<span class="param-type">Array</span>
+|
+
+<span class="param-type">null</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+
+            <td class="description last"><p>過濾路徑, 同JSONStream</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>map</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+
+            <td class="description last"><p>映射函數, 同JSONStream</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>onRoot</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+
+            <td class="description last"><p>每完成一個根值之回呼函數, 回呼參數為該根值</p></td>
+        </tr>
+
+    
+    </tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<h5 class="h5-returns">Returns:</h5>
+
+        
+<div class="param-desc">
+    <p>回傳through風格之stream</p>
+</div>
+
+
+
+<dl class="param-type">
+    <dt>
+        Type
+    </dt>
+    <dd>
+        
+<span class="param-type">Stream</span>
+
+
+
+    </dd>
+</dl>
+
+    
+
+
+
+        
+            
+
+    
+
     <h4 class="name" id="parse"><span class="type-signature type-signature-async">(async) </span>parse<span class="signature">(str)</span><span class="type-signature"> &rarr; {Promise}</span></h4>
 
     
@@ -553,13 +804,14 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>Promise化的JSON.parse</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>Promise化的JSON.parse</p>
+<p>失敗之通道: 輸入為空字串或非字串時視為無內容, resolve空物件{}; 輸入為非空字串但不是合法JSON時reject(Error), 不再回傳{}(原版會吞掉錯誤, 與合法之{}無從分辨)</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line27">line 27</a>
+        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line38">line 38</a>
     </li></ul></dd>
     
 
@@ -674,7 +926,7 @@
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve代表parse成功，回傳物件或陣列，reject代表失敗，回傳錯誤訊息</p>
+    <p>回傳Promise，resolve代表parse成功，回傳解析結果(物件、陣列或原始值)，reject代表失敗，回傳錯誤訊息</p>
 </div>
 
 
@@ -711,13 +963,17 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>以stream為基底的JSON.parse</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>以stream為基底的JSON.parse</p>
+<p>失敗之通道同parse: 輸入為空字串或非字串時resolve空物件{}; 輸入為非空字串但不是合法JSON(含截斷、尾隨逗號、多個根值、空白)時reject(Error)
+輸入含孤立代理字元(如U+D800單獨出現)時, 串流所用之UTF-8位元組無法表示孤立代理(會被轉為U+FFFD); 輸入含代理碼元之跳脫(反斜線加u加U+D800至U+DFFF)或不足4位十六進位之跳脫時, jsonparse會損壞或放行無效內容;
+另輸入含前導零之整數(如007)或__proto__時, jsonparse會放行或改設原型; 這些情形皆改以JSON.parse解析(不串流), 使結果與parse相同
+與parse(JSON.parse)之已知差異: 純數字且無法精確表示之整數字面值(如12345678901234567890)以字串回傳(jsonparse特性, 保留大整數ID之精度)</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line52">line 52</a>
+        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line66">line 66</a>
     </li></ul></dd>
     
 
@@ -832,7 +1088,7 @@
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve代表parse成功，回傳物件或陣列，reject代表失敗，回傳錯誤訊息</p>
+    <p>回傳Promise，resolve代表parse成功，回傳解析結果(物件、陣列或原始值)，reject代表失敗，回傳錯誤訊息</p>
 </div>
 
 
@@ -869,168 +1125,8 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>Promise化的JSON.stringify</p></li></ul></dd>
-    
-
-    
-    <dt class="tag-source">Source:</dt>
-    <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line125">line 125</a>
-    </li></ul></dd>
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-</dl>
-
-
-
-
-
-
-
-
-
-
-
-
-
-    <h5 class="h5-parameters">Parameters:</h5>
-    
-
-<table class="params">
-    <thead>
-    <tr>
-        
-        <th>Name</th>
-        
-
-        <th>Type</th>
-
-        
-
-        
-
-        <th class="last">Description</th>
-    </tr>
-    </thead>
-
-    <tbody>
-    
-
-        <tr>
-            
-                <td class="name"><code>data</code></td>
-            
-
-            <td class="type">
-            
-                
-<span class="param-type">Object</span>
-|
-
-<span class="param-type">Array</span>
-
-
-
-            
-            </td>
-
-            
-
-            
-
-            <td class="description last"><p>輸入物件或陣列</p></td>
-        </tr>
-
-    
-    </tbody>
-</table>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<h5 class="h5-returns">Returns:</h5>
-
-        
-<div class="param-desc">
-    <p>回傳Promise，resolve代表parse成功，回傳序列化字串，reject代表失敗，回傳錯誤訊息</p>
-</div>
-
-
-
-<dl class="param-type">
-    <dt>
-        Type
-    </dt>
-    <dd>
-        
-<span class="param-type">Promise</span>
-
-
-
-    </dd>
-</dl>
-
-    
-
-
-
-        
-            
-
-    
-
-    <h4 class="name" id="stringifyByStream"><span class="type-signature"></span>stringifyByStream<span class="signature">(data)</span><span class="type-signature"> &rarr; {Promise}</span></h4>
-
-    
-
-
-
-
-<dl class="details">
-    
-    <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>以stream為基底的JSON.stringify</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>Promise化的JSON.stringify</p>
+<p>失敗之通道: 不reject, 無法序列化之頂層值(undefined、函數、Symbol)與序列化失敗(循環參照、BigInt)皆resolve空字串''(與stringifyByStream之reject不同)</p></li></ul></dd>
     
 
     
@@ -1154,7 +1250,172 @@
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve代表parse成功，回傳序列化字串，reject代表失敗，回傳錯誤訊息</p>
+    <p>回傳Promise，resolve代表序列化成功，回傳序列化字串，reject代表失敗，回傳錯誤訊息</p>
+</div>
+
+
+
+<dl class="param-type">
+    <dt>
+        Type
+    </dt>
+    <dd>
+        
+<span class="param-type">Promise</span>
+
+
+
+    </dd>
+</dl>
+
+    
+
+
+
+        
+            
+
+    
+
+    <h4 class="name" id="stringifyByStream"><span class="type-signature"></span>stringifyByStream<span class="signature">(data)</span><span class="type-signature"> &rarr; {Promise}</span></h4>
+
+    
+
+
+
+
+<dl class="details">
+    
+    <dt class="tag-description">Description:</dt>
+    <dd class="tag-description"><ul class="dummy"><li><p>以stream為基底的JSON.stringify</p>
+<p>輸出與JSON.stringify逐位相同(JSON.stringify有定義之輸入), 差異僅有: (1)undefined、函數、Symbol之頂層值回傳空字串''(JSON.stringify回傳undefined);
+(2)值為Promise(含thenable, 及toJSON回傳者)時會等待其結果再序列化, 值為Readable stream時會讀取其內容序列化(皆為串流特性);
+(3)無遞迴深度限制(以堆疊迭代, 不會因巢狀過深而爆堆疊); (4)BigInt包裝物件(Object(1n))輸出{}(JSON.stringify拋錯), 跨realm之Number/String/Boolean物件與toJSON不辨識
+失敗之通道: 序列化失敗(循環參照、BigInt、toJSON或getter拋錯)時reject, 一律回傳Promise(含原始值與undefined)</p></li></ul></dd>
+    
+
+    
+    <dt class="tag-source">Source:</dt>
+    <dd class="tag-source"><ul class="dummy"><li>
+        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line170">line 170</a>
+    </li></ul></dd>
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+</dl>
+
+
+
+
+
+
+
+
+
+
+
+
+
+    <h5 class="h5-parameters">Parameters:</h5>
+    
+
+<table class="params">
+    <thead>
+    <tr>
+        
+        <th>Name</th>
+        
+
+        <th>Type</th>
+
+        
+
+        
+
+        <th class="last">Description</th>
+    </tr>
+    </thead>
+
+    <tbody>
+    
+
+        <tr>
+            
+                <td class="name"><code>data</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Object</span>
+|
+
+<span class="param-type">Array</span>
+
+
+
+            
+            </td>
+
+            
+
+            
+
+            <td class="description last"><p>輸入物件或陣列</p></td>
+        </tr>
+
+    
+    </tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<h5 class="h5-returns">Returns:</h5>
+
+        
+<div class="param-desc">
+    <p>回傳Promise，resolve代表序列化成功，回傳序列化字串，reject代表失敗，回傳錯誤訊息</p>
 </div>
 
 
@@ -1196,7 +1457,7 @@
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 05 2026 16:05:36 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 06 2026 18:59:40 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
