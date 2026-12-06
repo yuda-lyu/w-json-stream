@@ -25,6 +25,29 @@ Special thanks to the original authors for their outstanding contributions — w
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-json-stream/global.html).
 
+## Breaking changes
+
+Changes since 1.0.95 (defect fixes; the behavior before was wrong or lossy, but code that relied on it may need a change):
+
+1. **Invalid JSON is no longer swallowed.** `parse(str)` and `parseByStream(str)` now **reject** (with an `Error`) when `str` is a non-empty string that is not valid JSON, including truncated text (`'[1,2,'`), trailing commas (`'[1,]'`), missing values (`'{"a":}'`), numbers such as `'1.'`, several root values (`'1 2'`) and whitespace only. Before, `parse` resolved `{}` (indistinguishable from a valid `{}`) and `parseByStream` resolved `{}`, `undefined` or a partial value. An empty string and any non-string input still resolve `{}`. To keep the old lenient behavior: `parse(str).catch(() => ({}))`.
+2. **`createParseStream` reports truncated and invalid input.** The stream now emits `error` when the input ends before the JSON is complete (before: only `data` and `end`) and for trailing commas, missing values and invalid numbers. As with any `EventEmitter`, an `error` without a listener throws.
+3. **`parseByStream` and `stringifyByStream` always return a Promise** (before, `parseByStream('null')`, `parseByStream('')` and `stringifyByStream` of a primitive returned a plain value). `parseByStream(' null ')` now resolves `null` (before: `undefined`).
+4. **`parseByStream` of non-string input resolves `{}`**, the same as `parse` (before it coerced the input to text: `parseByStream(123)` gave `123`).
+5. **`parseByStream` keeps characters above U+FFFF intact.** The input was cut into chunks in the middle of a surrogate pair, and the halves became U+FFFD (a string of 20000 emoji came back with 4 broken characters). `createParseStream` likewise no longer breaks a surrogate pair that is split between two string chunks written to it, and a Readable stream used as a value in `stringifyByStream`/`createStringifyStream` no longer breaks a multi-byte character that is split between two of its chunks.
+6. **`stringifyByStream` and `createStringifyStream` output is now identical to `JSON.stringify`.** Before they could produce invalid JSON: a top-level string passed to `stringifyByStream` was not escaped (`'a"b'` gave `"a"b"`), a top-level `NaN` or `Infinity` was written as is, and an empty-string key was dropped by both functions (`{"":1}` gave `{1}`). Also: `toJSON(key)` now receives the key, `Number`/`String`/`Boolean` objects are unwrapped, `undefined`/function/Symbol members are skipped (arrays: `null`), a lone surrogate is escaped (it was emitted raw and turned into U+FFFD), and U+007F to U+009F, U+00AD, U+2028 and similar characters are no longer escaped as `\uXXXX` (still valid JSON, shorter, and equal to `JSON.stringify`).
+7. **Minor:** `stringify(fn)` and `stringify(Symbol())` resolve `''` (before: `undefined`); `stringifyByStream` rejects instead of throwing synchronously when `toJSON` of the root value throws; `parse` and `stringify` now use `j2o` and `o2j` of [wsemi](https://github.com/yuda-lyu/wsemi), so the browser UMD bundle grows by about 49 KB and the web worker bundle by about 132 KB (they carry the diagnostic helpers of wsemi).
+
+## Differences from JSON.parse and JSON.stringify
+
+These differences are kept on purpose (they come from streaming or from the underlying parser):
+
+- `stringifyByStream`: a top-level `undefined`, function or Symbol gives `''` (`JSON.stringify` gives `undefined`); a value that is a Promise (or thenable), including the value returned by a `toJSON`, is awaited, and a Readable stream value is read into the output; there is no recursion depth limit. A `BigInt` wrapper object (`Object(1n)`) gives `{}` (`JSON.stringify` throws), and `Number`/`String`/`Boolean` objects or `toJSON` methods that come from another realm (such as an iframe) are not recognized.
+- `createStringifyStream` still accepts only an object or an array and throws for anything else (top-level primitives are handled by `stringifyByStream`).
+- `stringify` never rejects: a value that can not be serialized (circular reference, BigInt) gives `''`; `stringifyByStream` rejects in that case.
+- `parseByStream`: an integer literal made only of digits that a number can not represent exactly (such as `12345678901234567890` or `9007199254740993`) is returned as a **string** (a property of the underlying `jsonparse`, it keeps big ids intact), while `parse` returns a number.
+- `parseByStream` hands the text to `JSON.parse` (no streaming) when it contains a lone surrogate, a surrogate escape (U+D800 to U+DFFF), a `\u` escape with fewer than 4 hex digits, an integer with leading zeros, or the key `__proto__`, because the stream parser can not read these exactly. The result is then the same as `parse`.
+- `createParseStream` is a stream and is more lenient than `parse`: several root values may follow each other (`{"a":1}{"b":2}`), `\u` escapes are not checked for hex digits (a colon is accepted), integers with leading zeros and unrepresentable digit-only integers arrive as strings, a lone surrogate becomes U+FFFD, and the key `__proto__` sets the prototype of the object being built.
+
 ## Installation
 
 ### Using npm(ES6 module):

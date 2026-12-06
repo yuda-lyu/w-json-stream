@@ -1,5 +1,6 @@
 //fork from: https://github.com/Faleij/json-stream-stringify/blob/master/src/JsonStreamStringify.ts
 import { Readable } from 'stream'
+import { StringDecoder } from 'string_decoder'
 import { setImmediate } from 'timers'
 
 
@@ -22,17 +23,6 @@ function __extends(d, b) {
     d.prototype = b === null ? Object.create(b) : (__.prototype = b.prototype, new __())
 }
 
-let rxEscapable = /[\\"\u0000-\u001f\u007f-\u009f\u00ad\u0600-\u0604\u070f\u17b4\u17b5\u200c-\u200f\u2028-\u202f\u2060-\u206f\ufeff\ufff0-\uffff]/g
-// table of character substitutions
-let meta = {
-    '\b': '\\b',
-    '\t': '\\t',
-    '\n': '\\n',
-    '\f': '\\f',
-    '\r': '\\r',
-    '"': '\\"',
-    '\\': '\\\\'
-}
 function isReadableStream(value) {
     return typeof value.read === 'function' &&
         typeof value.pause === 'function' &&
@@ -86,19 +76,12 @@ for (let _i = 0, _a = Object.entries(Types); _i < _a.length; _i++) {
     }
 }
 function escapeString(string) {
-    // Modified code, original code by Douglas Crockford
-    // Original: https://github.com/douglascrockford/JSON-js/blob/master/json2.js
-    // If the string contains no control characters, no quote characters, and no
-    // backslash characters, then we can safely slap some quotes around it.
-    // Otherwise we must also replace the offending characters with safe escape
-    // sequences.
-    return string.replace(rxEscapable, function (a) {
-        let c = meta[a]
-        return typeof c === 'string' ? c : '\\u' + a.charCodeAt(0).toString(16).padStart(4, '0')
-    })
+    // 原版改用Crockford(json2.js)之跳脫表, 會多跳脫U+007F至U+009F、U+2028至U+202F、U+FFF0至U+FFFF等字元(仍為合法JSON但與JSON.stringify不同),
+    // 且孤立代理不跳脫(輸出時會被轉成U+FFFD), 故改為直接取JSON.stringify之結果並去掉頭尾引號, 使輸出與JSON.stringify逐位相同
+    return JSON.stringify(string).slice(1, -1)
 }
 function quoteString(string) {
-    return '"' + escapeString(string) + '"'
+    return JSON.stringify(string)
 }
 function readAsPromised(stream, size) {
     let value = stream.read(size)
@@ -181,9 +164,20 @@ let JsonStreamStringify = /** @class */ (function (_super) {
         }
         // ORDER?
         if (realValue && realValue.toJSON instanceof Function) {
-            realValue = realValue.toJSON()
+            // 同JSON.stringify, toJSON接收鍵名: 物件成員為該成員之鍵, 陣列元素為索引字串, 根值為空字串
+            realValue = realValue.toJSON(key !== undefined ? key : (index !== undefined ? String(index) : ''))
         }
-        if (realValue instanceof Function || typeof value === 'symbol') {
+        // 同JSON.stringify, Number/String/Boolean包裝物件取其原始值(原版會視為物件而輸出{}或{"0":"a"})
+        if (realValue instanceof Number) {
+            realValue = Number(realValue)
+        }
+        else if (realValue instanceof String) {
+            realValue = String(realValue)
+        }
+        else if (realValue instanceof Boolean) {
+            realValue = Boolean.prototype.valueOf.call(realValue)
+        }
+        if (realValue instanceof Function || typeof realValue === 'symbol') {
             realValue = undefined
         }
         if (key !== undefined && this.replacerArray) {
@@ -200,7 +194,8 @@ let JsonStreamStringify = /** @class */ (function (_super) {
                 parent.first = false
             }
         }
-        if (realValue !== undefined && type !== Types.Promise && key) {
+        // 物件成員以key !== undefined判斷(原版以真假值判斷, 空字串鍵會漏輸出鍵名而產生非法JSON)
+        if (realValue !== undefined && type !== Types.Promise && key !== undefined) {
             if (this.gap) {
                 this._push('\n' + this.gap.repeat(this.depth) + '"' + escapeString(key) + '": ')
             }
@@ -376,14 +371,25 @@ let JsonStreamStringify = /** @class */ (function (_super) {
     }
     JsonStreamStringify.prototype.processReadableString = function (current, size) {
         let _this = this
+        // 以StringDecoder解碼各塊: 多位元組字元被切在兩塊之間時暫存其前半, 與下一塊合併解碼(原版各塊獨立toString, 被切開之字元成為U+FFFD)
+        if (!current.decoder) {
+            current.decoder = new StringDecoder('utf8')
+        }
         if (current.end) {
+            let rest = current.decoder.end()
+            if (rest) {
+                this._push(escapeString(rest))
+            }
             this.removeFromStack(current)
             return undefined
         }
         return readAsPromised(current.value, size)
             .then(function (value) {
                 if (value) {
-                    _this._push(escapeString(value.toString()))
+                    let text = current.decoder.write(value)
+                    if (text) {
+                        _this._push(escapeString(text))
+                    }
                 }
             })
     }

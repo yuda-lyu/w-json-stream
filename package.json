@@ -1,6 +1,6 @@
 {
   "name": "w-json-stream",
-  "version": "1.0.95",
+  "version": "1.0.96",
   "main": "dist/w-json-stream.umd.js",
   "dependencies": {
     "jsonparse": "^1.3.1",
