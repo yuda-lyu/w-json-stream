@@ -8,6 +8,29 @@ A tool for JSON parse and stringify by stream and web worker.
 [![npm download](https://img.shields.io/npm/dm/w-json-stream.svg)](https://npmjs.org/package/w-json-stream)
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-json-stream.svg)](https://www.jsdelivr.com/package/npm/w-json-stream)
 
+## 定位
+JSON解析與序列化工具,含串流與Web Worker版本
+
+## 何時用 / 不適用
+- 適用:解析或產生大型 JSON,需以串流分段處理(`createParseStream`、`createStringifyStream`)
+- 適用:要以 Promise 方式解析與序列化 JSON,或在瀏覽器以 Web Worker 版本執行(該版本只提供 `parse`、`stringify`)
+- 不適用:要求行為與 `JSON.parse`、`JSON.stringify` 完全一致者(差異見〈Differences from JSON.parse and JSON.stringify〉)
+- 不適用:CSV 資料請用 `w-data-csv`
+
+## API 一覽
+<!-- wpt:api:start files=WJsonStream.mjs,intoStream.mjs,JsonStreamStringify.mjs,through.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WJsonStream.parse | str | Promise化的JSON.parse |
+| WJsonStream.parseByStream | str | 以stream為基底的JSON.parse |
+| WJsonStream.createParseStream | [filter] | JSON反序列化的stream |
+| WJsonStream.stringify | data | Promise化的JSON.stringify |
+| WJsonStream.stringifyByStream | data | 以stream為基底的JSON.stringify |
+| WJsonStream.createStringifyStream | data | JSON序列化的stream |
+
+<!-- wpt:api:end -->
+
 ## Statement
 
 This project is based on modifications and integrations of the following open-source projects:
@@ -21,21 +44,6 @@ This project is based on modifications and integrations of the following open-so
 The original projects are licensed under the MIT License, and this project is also distributed under the MIT License.
 
 Special thanks to the original authors for their outstanding contributions — without their work, this project would not exist. 🙏
-
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-json-stream/global.html).
-
-## Breaking changes
-
-Changes since 1.0.95 (defect fixes; the behavior before was wrong or lossy, but code that relied on it may need a change):
-
-1. **Invalid JSON is no longer swallowed.** `parse(str)` and `parseByStream(str)` now **reject** (with an `Error`) when `str` is a non-empty string that is not valid JSON, including truncated text (`'[1,2,'`), trailing commas (`'[1,]'`), missing values (`'{"a":}'`), numbers such as `'1.'`, several root values (`'1 2'`) and whitespace only. Before, `parse` resolved `{}` (indistinguishable from a valid `{}`) and `parseByStream` resolved `{}`, `undefined` or a partial value. An empty string and any non-string input still resolve `{}`. To keep the old lenient behavior: `parse(str).catch(() => ({}))`.
-2. **`createParseStream` reports truncated and invalid input.** The stream now emits `error` when the input ends before the JSON is complete (before: only `data` and `end`) and for trailing commas, missing values and invalid numbers. As with any `EventEmitter`, an `error` without a listener throws.
-3. **`parseByStream` and `stringifyByStream` always return a Promise** (before, `parseByStream('null')`, `parseByStream('')` and `stringifyByStream` of a primitive returned a plain value). `parseByStream(' null ')` now resolves `null` (before: `undefined`).
-4. **`parseByStream` of non-string input resolves `{}`**, the same as `parse` (before it coerced the input to text: `parseByStream(123)` gave `123`).
-5. **`parseByStream` keeps characters above U+FFFF intact.** The input was cut into chunks in the middle of a surrogate pair, and the halves became U+FFFD (a string of 20000 emoji came back with 4 broken characters). `createParseStream` likewise no longer breaks a surrogate pair that is split between two string chunks written to it, and a Readable stream used as a value in `stringifyByStream`/`createStringifyStream` no longer breaks a multi-byte character that is split between two of its chunks.
-6. **`stringifyByStream` and `createStringifyStream` output is now identical to `JSON.stringify`.** Before they could produce invalid JSON: a top-level string passed to `stringifyByStream` was not escaped (`'a"b'` gave `"a"b"`), a top-level `NaN` or `Infinity` was written as is, and an empty-string key was dropped by both functions (`{"":1}` gave `{1}`). Also: `toJSON(key)` now receives the key, `Number`/`String`/`Boolean` objects are unwrapped, `undefined`/function/Symbol members are skipped (arrays: `null`), a lone surrogate is escaped (it was emitted raw and turned into U+FFFD), and U+007F to U+009F, U+00AD, U+2028 and similar characters are no longer escaped as `\uXXXX` (still valid JSON, shorter, and equal to `JSON.stringify`).
-7. **Minor:** `stringify(fn)` and `stringify(Symbol())` resolve `''` (before: `undefined`); `stringifyByStream` rejects instead of throwing synchronously when `toJSON` of the root value throws; `parse` and `stringify` now use `j2o` and `o2j` of [wsemi](https://github.com/yuda-lyu/wsemi), so the browser UMD bundle grows by about 49 KB and the web worker bundle by about 132 KB (they carry the diagnostic helpers of wsemi).
 
 ## Differences from JSON.parse and JSON.stringify
 
@@ -571,3 +579,39 @@ Promise.all([pmArr])
     })
 
 ```
+
+## 用法
+範例取自 `g-small.mjs`、`g-small-stream.mjs` 之同類呼叫(精簡)。
+```alias
+import wj from 'w-json-stream'
+
+let data = { a: 1, b: ['x', true, null], c: '中文' }
+
+//Promise版
+let s = await wj.stringify(data)
+console.log(s)
+// => {"a":1,"b":["x",true,null],"c":"中文"}
+console.log(await wj.parse(s))
+// => { a: 1, b: [ 'x', true, null ], c: '中文' }
+
+//以串流實作之版本, 輸入與輸出仍為整個字串; 分段處理用createParseStream、createStringifyStream
+console.log(await wj.stringifyByStream(data) === s)
+// => true
+console.log((await wj.parseByStream(s)).b)
+// => [ 'x', true, null ]
+```
+
+## Breaking changes
+
+Changes since 1.0.95 (defect fixes; the behavior before was wrong or lossy, but code that relied on it may need a change):
+
+1. **Invalid JSON is no longer swallowed.** `parse(str)` and `parseByStream(str)` now **reject** (with an `Error`) when `str` is a non-empty string that is not valid JSON, including truncated text (`'[1,2,'`), trailing commas (`'[1,]'`), missing values (`'{"a":}'`), numbers such as `'1.'`, several root values (`'1 2'`) and whitespace only. Before, `parse` resolved `{}` (indistinguishable from a valid `{}`) and `parseByStream` resolved `{}`, `undefined` or a partial value. An empty string and any non-string input still resolve `{}`. To keep the old lenient behavior: `parse(str).catch(() => ({}))`.
+2. **`createParseStream` reports truncated and invalid input.** The stream now emits `error` when the input ends before the JSON is complete (before: only `data` and `end`) and for trailing commas, missing values and invalid numbers. As with any `EventEmitter`, an `error` without a listener throws.
+3. **`parseByStream` and `stringifyByStream` always return a Promise** (before, `parseByStream('null')`, `parseByStream('')` and `stringifyByStream` of a primitive returned a plain value). `parseByStream(' null ')` now resolves `null` (before: `undefined`).
+4. **`parseByStream` of non-string input resolves `{}`**, the same as `parse` (before it coerced the input to text: `parseByStream(123)` gave `123`).
+5. **`parseByStream` keeps characters above U+FFFF intact.** The input was cut into chunks in the middle of a surrogate pair, and the halves became U+FFFD (a string of 20000 emoji came back with 4 broken characters). `createParseStream` likewise no longer breaks a surrogate pair that is split between two string chunks written to it, and a Readable stream used as a value in `stringifyByStream`/`createStringifyStream` no longer breaks a multi-byte character that is split between two of its chunks.
+6. **`stringifyByStream` and `createStringifyStream` output is now identical to `JSON.stringify`.** Before they could produce invalid JSON: a top-level string passed to `stringifyByStream` was not escaped (`'a"b'` gave `"a"b"`), a top-level `NaN` or `Infinity` was written as is, and an empty-string key was dropped by both functions (`{"":1}` gave `{1}`). Also: `toJSON(key)` now receives the key, `Number`/`String`/`Boolean` objects are unwrapped, `undefined`/function/Symbol members are skipped (arrays: `null`), a lone surrogate is escaped (it was emitted raw and turned into U+FFFD), and U+007F to U+009F, U+00AD, U+2028 and similar characters are no longer escaped as `\uXXXX` (still valid JSON, shorter, and equal to `JSON.stringify`).
+7. **Minor:** `stringify(fn)` and `stringify(Symbol())` resolve `''` (before: `undefined`); `stringifyByStream` rejects instead of throwing synchronously when `toJSON` of the root value throws; `parse` and `stringify` now use `j2o` and `o2j` of [wsemi](https://github.com/yuda-lyu/wsemi), so the browser UMD bundle grows by about 49 KB and the web worker bundle by about 132 KB (they carry the diagnostic helpers of wsemi).
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-json-stream/global.html).
