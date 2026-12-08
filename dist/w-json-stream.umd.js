@@ -1,5 +1,5 @@
 /*!
- * w-json-stream v1.0.100
+ * w-json-stream v1.0.101
  * (c) 2018-2021 yuda-lyu(semisphere)
  * Released under the MIT License.
  */
