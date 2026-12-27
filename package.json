@@ -1,14 +1,14 @@
 {
   "name": "w-json-stream",
-  "version": "1.0.110",
+  "version": "1.0.111",
   "description": "JSON解析與序列化工具,含串流與Web Worker版本",
   "main": "dist/w-json-stream.umd.js",
   "dependencies": {
     "jsonparse": "^1.3.1",
-    "wsemi": "^1.9.124"
+    "wsemi": "^1.9.128"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.42"
+    "w-package-tools": "^1.1.43"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
