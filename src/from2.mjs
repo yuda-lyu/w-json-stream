@@ -4,7 +4,8 @@
 // module.exports = from2
 // import rs from 'readable-stream'
 import { Readable } from 'stream'
-import inherits from 'inherits'
+import process from 'process' //瀏覽器沒有全域之process
+import { inherits } from 'util' //不用inherits套件(未宣告於dependencies); 瀏覽器端之stream polyfill本即帶入util
 
 
 // let Readable = rs.Readable
@@ -13,9 +14,10 @@ let Proto = ctor()
 
 function toFunction(list) {
     list = list.slice()
+    let i = 0 //下一筆之索引, 不以shift取出(每次搬移其餘各筆, 耗時隨筆數平方成長)
     return function (_, cb) {
         let err = null
-        let item = list.length ? list.shift() : null
+        let item = i < list.length ? list[i++] : null
         if (item instanceof Error) {
             err = item
             item = null

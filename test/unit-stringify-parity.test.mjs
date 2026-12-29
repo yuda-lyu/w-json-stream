@@ -1,8 +1,6 @@
 /* eslint-disable no-new-wrappers */
 import assert from 'assert'
 import { Readable } from 'stream'
-import isobj from 'wsemi/src/isobj.mjs'
-import isarr from 'wsemi/src/isarr.mjs'
 import json from '../src/WJsonStream.mjs'
 import { mkRng, genAnyValue } from './tools/fuzzJson.mjs'
 import { diffStringifyByStream, diffStringify, diffCreateStringifyStream, refStringify, viaCreateStringifyStream } from './tools/parity.mjs'
@@ -266,15 +264,15 @@ describe(`unit-stringify-parity`, function() {
         await assert.rejects(() => pf, /must be serializable to JSON/) //o2j之固定訊息(不帶原生錯誤文字)
     })
 
-    //R2-7: stringify(Promise版, 以o2j實作)與JSON.stringify相同, 失敗與無法序列化之頂層值回傳''(此函數既有之失敗通道)
-    it(`should equal JSON.stringify and return empty string on failure when stringify`, async function() {
+    //R2-7: stringify(Promise版, 以o2j實作)與JSON.stringify相同, 無法序列化之頂層值回傳'', 失敗則reject(同stringifyByStream, 見R2-17)
+    it(`should equal JSON.stringify and reject on failure when stringify`, async function() {
         assert.strictEqual(await json.stringify(undefined), '')
         assert.strictEqual(await json.stringify(function() {}), '')
         assert.strictEqual(await json.stringify(Symbol('x')), '')
-        assert.strictEqual(await json.stringify(1n), '')
+        await assert.rejects(() => json.stringify(1n))
         let circ = {}
         circ.self = circ
-        assert.strictEqual(await json.stringify(circ), '')
+        await assert.rejects(() => json.stringify(circ))
         assert.strictEqual(await json.stringify({ a: [1, 'b', null], c: NaN }), '{"a":[1,"b",null],"c":null}')
         assert.ok(json.stringify(1) instanceof Promise)
     })
@@ -293,7 +291,7 @@ describe(`unit-stringify-parity`, function() {
     //R2-10: 串流特性(刻意與JSON.stringify不同, 須保留): 值為Promise或thenable時等待其結果, 值為Readable時讀取其內容(物件模式為陣列, 字串模式為字串且須跳脫)
     it(`should keep stream features: Promise, thenable and Readable values`, async function() {
         let thenable = {
-            then: (resolve) => Promise.resolve(resolve('x"y')) //thenable之then須回傳Promise(原作者實作之限制, 非本套件改動)
+            then: (resolve) => Promise.resolve(resolve('x"y')) //then不回傳Promise者見R2-20
         }
         let got = await json.stringifyByStream({ a: Promise.resolve(1), b: thenable, c: [Promise.resolve({ '': 2 })] })
         assert.strictEqual(got, '{"a":1,"b":"x\\"y","c":[{"":2}]}')
@@ -323,11 +321,9 @@ describe(`unit-stringify-parity`, function() {
             d = await diffStringify(json, v)
             assert.strictEqual(d, null, `case ${i} stringify: ${d}`)
             nStream++
-            if (isobj(v) || isarr(v)) {
-                d = await diffCreateStringifyStream(json, v)
-                assert.strictEqual(d, null, `case ${i} createStringifyStream: ${d}`)
-                nObj++
-            }
+            d = await diffCreateStringifyStream(json, v)
+            assert.strictEqual(d, null, `case ${i} createStringifyStream: ${d}`)
+            if (typeof v === 'object' && v !== null) nObj++
         }
         assert.strictEqual(nStream, 10000)
         assert.ok(nObj > 3000, `nObj=${nObj}`) //須有足夠多之物件/陣列案

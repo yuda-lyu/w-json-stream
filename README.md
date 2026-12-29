@@ -24,7 +24,7 @@ JSON解析與序列化工具,含串流與Web Worker版本
 | --- | --- | --- |
 | WJsonStream.parse | str | Promise化的JSON.parse |
 | WJsonStream.parseByStream | str | 以stream為基底的JSON.parse |
-| WJsonStream.createParseStream | [filter] | JSON反序列化的stream |
+| WJsonStream.createParseStream | [filter], [opt], [opt.withKey], [opt.debug], [opt.funLog] | JSON反序列化的stream |
 | WJsonStream.stringify | data | Promise化的JSON.stringify |
 | WJsonStream.stringifyByStream | data | 以stream為基底的JSON.stringify |
 | WJsonStream.createStringifyStream | data | JSON序列化的stream |
@@ -49,12 +49,25 @@ Special thanks to the original authors for their outstanding contributions — w
 
 These differences are kept on purpose (they come from streaming or from the underlying parser):
 
-- `stringifyByStream`: a top-level `undefined`, function or Symbol gives `''` (`JSON.stringify` gives `undefined`); a value that is a Promise (or thenable), including the value returned by a `toJSON`, is awaited, and a Readable stream value is read into the output; there is no recursion depth limit. A `BigInt` wrapper object (`Object(1n)`) gives `{}` (`JSON.stringify` throws), and `Number`/`String`/`Boolean` objects or `toJSON` methods that come from another realm (such as an iframe) are not recognized.
-- `createStringifyStream` still accepts only an object or an array and throws for anything else (top-level primitives are handled by `stringifyByStream`).
-- `stringify` never rejects: a value that can not be serialized (circular reference, BigInt) gives `''`; `stringifyByStream` rejects in that case.
+- `stringify` and `stringifyByStream`: a top-level value for which `JSON.stringify` gives `undefined` (`undefined`, a Symbol, or a function without `toJSON`) gives `''`. A top-level function that has a `toJSON` is written as the result of that method, the same as `JSON.stringify`.
+- `stringify` and `stringifyByStream` accept and refuse the same values: both **reject** when the value can not be serialized (circular reference, `BigInt`, a `toJSON` or getter that throws). `stringify` rejects with a fixed message and keeps the reason in `cause`; `stringifyByStream` rejects with the reason itself.
+- `stringifyByStream` and `createStringifyStream`: a value that is a Promise (or any thenable), including the value returned by a `toJSON`, is awaited, and a Readable stream value is read into the output (see [Readable streams inside the data](#readable-streams-inside-the-data)); there is no recursion depth limit. Wrapper objects (`Number`, `String`, `Boolean`, `BigInt`) or `toJSON` methods that come from another realm (such as an iframe) are not recognized.
+- `createStringifyStream` accepts the same input as `stringify`, and throws `invalid data: must be serializable to JSON` when `JSON.stringify` would give `undefined`, because a stream has no JSON to send then.
 - `parseByStream`: an integer literal made only of digits that a number can not represent exactly (such as `12345678901234567890` or `9007199254740993`) is returned as a **string** (a property of the underlying `jsonparse`, it keeps big ids intact), while `parse` returns a number.
-- `parseByStream` hands the text to `JSON.parse` (no streaming) when it contains a lone surrogate, a surrogate escape (U+D800 to U+DFFF), a `\u` escape with fewer than 4 hex digits, an integer with leading zeros, or the key `__proto__`, because the stream parser can not read these exactly. The result is then the same as `parse`.
-- `createParseStream` is a stream and is more lenient than `parse`: several root values may follow each other (`{"a":1}{"b":2}`), `\u` escapes are not checked for hex digits (a colon is accepted), integers with leading zeros and unrepresentable digit-only integers arrive as strings, a lone surrogate becomes U+FFFD, and the key `__proto__` sets the prototype of the object being built.
+- `parseByStream` hands the text to `JSON.parse` (no streaming) when it contains a lone surrogate, a surrogate escape (U+D800 to U+DFFF), a `\u` escape with fewer than 4 hex digits, or an integer with leading zeros, because the stream parser can not read these exactly. The result is then the same as `parse`.
+- `createParseStream` is a stream and is more lenient than `parse`: several root values may follow each other (`{"a":1}{"b":2}`), `\u` escapes are not checked for hex digits (a colon is accepted), integers with leading zeros and unrepresentable digit-only integers arrive as strings, and a lone surrogate becomes U+FFFD.
+- `createParseStream` skips a selected value that is `null`, because an object mode stream can not send `null` as data. `null` inside a selected object or array is kept. Use `{ withKey: true }` to receive every selected value (see [用法](#用法)).
+- Keys give the same result as `JSON.parse` however they are written in the text.
+
+### Readable streams inside the data
+
+`stringifyByStream` and `createStringifyStream` treat the Readable streams found in the data as follows:
+
+- The first failure ends the output: `stringifyByStream` rejects, and the stream of `createStringifyStream` emits `error` once, then `close`, and no `end` or further data. This also applies to a stream that fails before its turn to be read.
+- A stream that has already failed gives its own error. A stream that has ended, was destroyed, or is flowing (somebody else is reading it) gives a fixed message, because its data can not be read completely.
+- When the output fails or is destroyed, the streams in the data that were not read to the end are destroyed too, except the ones that are flowing.
+- The listeners added to the streams are removed when the output succeeds, fails or is destroyed.
+- After `destroy()` the output stream reads no more data (no `toJSON` or getter is called) and emits only `close`.
 
 ## Installation
 
@@ -599,16 +612,47 @@ console.log(await wj.stringifyByStream(data) === s)
 // => true
 console.log((await wj.parseByStream(s)).b)
 // => [ 'x', true, null ]
+
+//分段解析, 給withKey為true時每個值以{ key, value }送出, 含null(預設會略過null)
+let ps = wj.createParseStream('b.*', { withKey: true })
+ps.on('data', (d) => console.log(d))
+ps.on('error', (err) => console.log(err.message))
+ps.write('{"a":1,"b":["x",tr')
+ps.end('ue,null]}')
+// => { key: 0, value: 'x' }
+// => { key: 1, value: true }
+// => { key: 2, value: null }
 ```
+
+`createParseStream(filter, opt)`:
+
+- `filter`: `undefined` or `null` means `'$*'` (each child of the root, sent as `{ value, key }`). A string is split by `.`; an array holds one element per level: a string (key name, `''` is the empty key), a boolean (`true` is any key), a RegExp, a function or an object. An empty array `[]` selects the root value. Anything else throws.
+- `opt.withKey`: `true` sends every selected value as `{ key, value }`, where `value` may be `null` and `key` is the key name or the array index (`undefined` for the root value). Default `false`.
+- `opt.debug`, `opt.funLog`: `opt` that is not a plain object, or has an invalid value, is treated as not given; with `debug: true` a warning is written by `funLog` (default `console.warn`), without the given value.
 
 ## Breaking changes
 
+### Later than 1.0.112
+
+1. **`parse` and `parseByStream` reject input that is not a string.** Before: `undefined`, `null`, numbers, objects, Buffers and so on resolved `{}`. Now: they reject with `invalid str: must be a string`. An empty string still resolves `{}`. What to do: check the value before the call, or pass `str ?? ''` when a missing value should give `{}`.
+2. **`stringify` rejects when the value can not be serialized** (circular reference, `BigInt`, a `toJSON` or getter that throws). Before: it resolved `''`. Now: it rejects with `invalid data: must be serializable to JSON`, the same outcome as `stringifyByStream`. What to do: replace the check for `''` by `catch`; `stringify(data).catch(() => '')` gives the old result.
+3. **Error messages for invalid JSON no longer contain characters of the input.** Before: `parseByStream` and `createParseStream` gave messages such as `Invalid JSON (Unexpected "a" at position 1 in state STOP)`, with a position counted within one chunk. Now: `Invalid JSON (Unexpected character at position 1)`, where the position is the UTF-8 byte offset in the whole input. The fixed message of `parse` changed from `invalid v: must be a valid JSON text` to `invalid str: must be a valid JSON text`. What to do: do not read the input character from the message; use the position.
+4. **`createParseStream` throws when `filter` is given but invalid.** Before: any other value, and also `[]` and `['']`, silently became `'$*'`. Now: `[]` selects the root value, `['']` selects the empty key, and the rest throws. What to do: leave `filter` out (or pass `undefined` or `null`) for `'$*'`.
+5. **`createStringifyStream` accepts every input that `stringify` accepts** (`Date`, wrapper objects, class instances, tagged objects, primitives), and the message for the rest changed from `data is not object or array` to `invalid data: must be serializable to JSON`. What to do: if you relied on the throw to refuse primitives, check the type yourself.
+6. **A failing stream of `createStringifyStream` ends.** Before: a failure emitted `error` (twice when it came from a stream in the data) and the output stayed open, or waited forever for a stream that had already ended, failed or been destroyed. Now: `error` once, then `close`; the unread streams in the data are destroyed. What to do: do not wait for `end` after `error`; do not reuse the streams of a failed output.
+7. **A stream in the data that is already flowing is refused without being paused.** Before: it was paused and an `error` was emitted. Now: the output fails and the stream is left as it was. What to do: pass streams that nobody reads yet.
+8. **`Object(1n)` fails like `1n`** in `stringifyByStream` and `createStringifyStream`, the same as `JSON.stringify`. Before: `{}`.
+
+Also fixed, no change needed: keys give the same result as `JSON.parse` however they are written; a thenable whose `then` returns nothing is awaited; `toJSON` is read once, and is honored for `0n`; the time to serialize wide or deeply nested data is proportional to its size; `src/` imports only declared dependencies.
+
+### Since 1.0.95
+
 Changes since 1.0.95 (defect fixes; the behavior before was wrong or lossy, but code that relied on it may need a change):
 
-1. **Invalid JSON is no longer swallowed.** `parse(str)` and `parseByStream(str)` now **reject** (with an `Error`) when `str` is a non-empty string that is not valid JSON, including truncated text (`'[1,2,'`), trailing commas (`'[1,]'`), missing values (`'{"a":}'`), numbers such as `'1.'`, several root values (`'1 2'`) and whitespace only. Before, `parse` resolved `{}` (indistinguishable from a valid `{}`) and `parseByStream` resolved `{}`, `undefined` or a partial value. An empty string and any non-string input still resolve `{}`. To keep the old lenient behavior: `parse(str).catch(() => ({}))`.
+1. **Invalid JSON is no longer swallowed.** `parse(str)` and `parseByStream(str)` now **reject** (with an `Error`) when `str` is a non-empty string that is not valid JSON, including truncated text (`'[1,2,'`), trailing commas (`'[1,]'`), missing values (`'{"a":}'`), numbers such as `'1.'`, several root values (`'1 2'`) and whitespace only. Before, `parse` resolved `{}` (indistinguishable from a valid `{}`) and `parseByStream` resolved `{}`, `undefined` or a partial value. An empty string still resolves `{}` (for non-string input see item 1 above). To keep the old lenient behavior: `parse(str).catch(() => ({}))`.
 2. **`createParseStream` reports truncated and invalid input.** The stream now emits `error` when the input ends before the JSON is complete (before: only `data` and `end`) and for trailing commas, missing values and invalid numbers. As with any `EventEmitter`, an `error` without a listener throws.
 3. **`parseByStream` and `stringifyByStream` always return a Promise** (before, `parseByStream('null')`, `parseByStream('')` and `stringifyByStream` of a primitive returned a plain value). `parseByStream(' null ')` now resolves `null` (before: `undefined`).
-4. **`parseByStream` of non-string input resolves `{}`**, the same as `parse` (before it coerced the input to text: `parseByStream(123)` gave `123`).
+4. **`parseByStream` of non-string input no longer coerces it to text** (`parseByStream(123)` gave `123`). It resolved `{}` up to 1.0.112 and rejects in later versions, the same as `parse`.
 5. **`parseByStream` keeps characters above U+FFFF intact.** The input was cut into chunks in the middle of a surrogate pair, and the halves became U+FFFD (a string of 20000 emoji came back with 4 broken characters). `createParseStream` likewise no longer breaks a surrogate pair that is split between two string chunks written to it, and a Readable stream used as a value in `stringifyByStream`/`createStringifyStream` no longer breaks a multi-byte character that is split between two of its chunks.
 6. **`stringifyByStream` and `createStringifyStream` output is now identical to `JSON.stringify`.** Before they could produce invalid JSON: a top-level string passed to `stringifyByStream` was not escaped (`'a"b'` gave `"a"b"`), a top-level `NaN` or `Infinity` was written as is, and an empty-string key was dropped by both functions (`{"":1}` gave `{1}`). Also: `toJSON(key)` now receives the key, `Number`/`String`/`Boolean` objects are unwrapped, `undefined`/function/Symbol members are skipped (arrays: `null`), a lone surrogate is escaped (it was emitted raw and turned into U+FFFD), and U+007F to U+009F, U+00AD, U+2028 and similar characters are no longer escaped as `\uXXXX` (still valid JSON, shorter, and equal to `JSON.stringify`).
 7. **Minor:** `stringify(fn)` and `stringify(Symbol())` resolve `''` (before: `undefined`); `stringifyByStream` rejects instead of throwing synchronously when `toJSON` of the root value throws; `parse` and `stringify` now use `j2o` and `o2j` of [wsemi](https://github.com/yuda-lyu/wsemi), so the browser UMD bundle grows by about 49 KB and the web worker bundle by about 132 KB (they carry the diagnostic helpers of wsemi).

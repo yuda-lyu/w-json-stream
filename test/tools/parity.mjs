@@ -40,7 +40,7 @@ export async function diffStringifyByStream(mod, v) {
 }
 
 /**
- * 比對stringify(Promise版)與JSON.stringify, 規則同diffStringifyByStream, 但本套件於失敗時回傳空字串''而非reject
+ * 比對stringify(Promise版)與JSON.stringify, 規則同diffStringifyByStream(JSON.stringify拋錯 <=> reject)
  *
  * @param {Object} mod WJsonStream模組
  * @param {*} v 輸入
@@ -49,10 +49,10 @@ export async function diffStringifyByStream(mod, v) {
 export async function diffStringify(mod, v) {
     let ref = refStringify(v)
     let got = await settle(() => mod.stringify(v))
-    if (got.threw) {
-        return `stringify rejected`
+    if (ref.threw || got.threw) {
+        return ref.threw === got.threw ? null : `threw ref=${ref.threw} got=${got.threw} gotText=${JSON.stringify(got.text)}`
     }
-    let want = ref.threw || ref.text === undefined ? '' : ref.text
+    let want = ref.text === undefined ? '' : ref.text
     return got.text === want ? null : `ref=${JSON.stringify(want)} got=${JSON.stringify(got.text)}`
 }
 
@@ -68,21 +68,20 @@ export async function viaCreateStringifyStream(mod, v) {
 }
 
 /**
- * 比對createStringifyStream與JSON.stringify(僅物件或陣列輸入; 其餘輸入該函數本就拋錯)
+ * 比對createStringifyStream與JSON.stringify(任意輸入; JSON.stringify拋錯或得undefined <=> 建構拋錯或stream error)
  *
  * @param {Object} mod WJsonStream模組
- * @param {*} v 輸入(物件或陣列)
+ * @param {*} v 輸入
  * @returns {String|null} 無差異回傳null, 有差異回傳說明
  */
 export async function diffCreateStringifyStream(mod, v) {
     let ref = refStringify(v)
     let got = await viaCreateStringifyStream(mod, v)
-    if (ref.threw || got.threw) {
-        return ref.threw === got.threw ? null : `threw ref=${ref.threw} got=${got.threw}`
+    let none = ref.threw || ref.text === undefined
+    if (none || got.threw) {
+        return none === got.threw ? null : `threw ref=${none} got=${got.threw}`
     }
-    //根值之toJSON回傳undefined時JSON.stringify回undefined, 本套件之stream輸出為空字串(刻意差異, 同stringifyByStream)
-    let want = ref.text === undefined ? '' : ref.text
-    return got.text === want ? null : `ref=${JSON.stringify(want)} got=${JSON.stringify(got.text)}`
+    return got.text === ref.text ? null : `ref=${JSON.stringify(ref.text)} got=${JSON.stringify(got.text)}`
 }
 
 //參考解析(JSON.parse): { threw, value }
@@ -119,9 +118,9 @@ export async function diffParse(fun, text) {
 }
 
 //以createParseStream('$*')取得送出之data與事件序列, 供截斷/無效輸入之比對
-export function viaCreateParseStream(mod, chunks, filter) {
+export function viaCreateParseStream(mod, chunks, filter, opt) {
     return new Promise((resolve) => {
-        let s = mod.createParseStream(filter)
+        let s = mod.createParseStream(filter, opt)
         let events = []
         let done = false
         let fin = () => {

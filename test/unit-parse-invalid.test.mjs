@@ -119,14 +119,12 @@ describe(`unit-parse-invalid`, function() {
         assert.strictEqual(await json.parse(' null '), null)
     })
 
-    //R3-5: 空字串與非字串視為無內容, 回傳{}(既有約定, parse與parseByStream一致); 且一律回傳Promise
-    it(`should resolve {} when input is empty string or not a string`, async function() {
-        for (let v of ['', undefined, null, 123, true, {}, [], Buffer.from('[1]')]) {
-            for (let fun of [json.parse, json.parseByStream]) {
-                let p = fun(v)
-                assert.ok(p instanceof Promise)
-                assert.deepStrictEqual(await p, {})
-            }
+    //R3-5: 空字串視為無內容, 回傳{}(既有約定, parse與parseByStream一致); 且一律回傳Promise(非字串者reject, 見R9-8)
+    it(`should resolve {} when input is empty string`, async function() {
+        for (let fun of [json.parse, json.parseByStream]) {
+            let p = fun('')
+            assert.ok(p instanceof Promise)
+            assert.deepStrictEqual(await p, {})
         }
     })
 
@@ -226,21 +224,21 @@ describe(`unit-parse-invalid`, function() {
         }
     })
 
-    //R3-13: 各失敗路徑之錯誤訊息互不相同(不只是「有reject」): 字元錯誤帶位置與前綴、結構錯誤無前綴、無效數字、提前結束、無根值、多根值; 結算頂層數字時之錯誤不被改寫為提前結束
+    //R3-13: 各失敗路徑之錯誤訊息互不相同(不只是「有reject」): 字元錯誤、結構錯誤、無效數字皆帶位置而不含輸入之字元(R9-9), 提前結束、無根值、多根值; 結算頂層數字時之錯誤不被改寫為提前結束
     it(`should give a distinct error message for each failure path`, async function() {
         let EOF = /^Invalid JSON \(Unexpected end of JSON input\)$/
         let table = [
-            ['{a:1}', /^Invalid JSON \(Unexpected "a" at position \d+ in state \w+\)$/], //字元錯誤: 有位置者加前綴
-            ['xyz', /^Invalid JSON \(Unexpected "x" at position 0 in state \w+\)$/],
-            ['[1,2]]', /^Unexpected RIGHT_BRACKET\("\]"\) in state VALUE$/], //結構錯誤: 不加前綴
-            ['{"a":1}}', /^Unexpected RIGHT_BRACE\("\}"\) in state VALUE$/],
-            ['{"a":}', /^Unexpected RIGHT_BRACE\("\}"\) in state VALUE$/],
-            ['{"a":1,}', /^Unexpected RIGHT_BRACE\("\}"\) in state KEY$/],
-            ['[1,]', /^Unexpected RIGHT_BRACKET\("\]"\) in state VALUE$/],
-            ['[1 2]', /^Unexpected NUMBER\(2\) in state COMMA$/],
-            ['[1.]', /^Invalid JSON \(Unexpected number\)$/], //不合文法之數字(其後有結尾字元)
-            ['{"a":-.5}', /^Invalid JSON \(Unexpected number\)$/],
-            ['1.', /^Invalid JSON \(Unexpected number\)$/], //頂層數字於結尾補空白結算時發現無效: 仍報數字錯誤
+            ['{a:1}', /^Invalid JSON \(Unexpected character at position 1\)$/], //字元錯誤
+            ['xyz', /^Invalid JSON \(Unexpected character at position 0\)$/],
+            ['[1,2]]', /^Invalid JSON \(Unexpected token at position 5\)$/], //結構錯誤
+            ['{"a":1}}', /^Invalid JSON \(Unexpected token at position 7\)$/],
+            ['{"a":}', /^Invalid JSON \(Unexpected token at position 5\)$/],
+            ['{"a":1,}', /^Invalid JSON \(Unexpected token at position 7\)$/],
+            ['[1,]', /^Invalid JSON \(Unexpected token at position 3\)$/],
+            ['[1 2]', /^Invalid JSON \(Unexpected token at position 3\)$/],
+            ['[1.]', /^Invalid JSON \(Unexpected number at position 2\)$/], //不合文法之數字(其後有結尾字元)
+            ['{"a":-.5}', /^Invalid JSON \(Unexpected number at position 7\)$/],
+            ['1.', /^Invalid JSON \(Unexpected number at position 1\)$/], //頂層數字於結尾補空白結算時發現無效: 仍報數字錯誤
             ['[1,2,', EOF], //提前結束
             ['{"a":1', EOF],
             ['"abc', EOF],
@@ -268,7 +266,7 @@ describe(`unit-parse-invalid`, function() {
         }
     })
 
-    //R3-12: parseByStream遇jsonparse無法精確處理之文字形式時改以JSON.parse解析(結果同parse): 孤立代理(原文與跳脫兩種)、代理碼元跳脫、\u後不足4位十六進位、前導零整數、__proto__鍵
+    //R3-12: parseByStream遇jsonparse無法精確處理之文字形式時改以JSON.parse解析(結果同parse): 孤立代理(原文與跳脫兩種)、代理碼元跳脫、\u後不足4位十六進位、前導零整數(__proto__鍵不必退回, 見R9-1、R9-2)
     it(`should give the same result as parse when text has forms jsonparse can not read exactly`, async function() {
         let hi = String.fromCharCode(0xd83d)
         let lo = String.fromCharCode(0xde00)
@@ -284,7 +282,7 @@ describe(`unit-parse-invalid`, function() {
         assert.strictEqual(await json.parseByStream('"\\ud83dxyz"'), hi + 'xyz')
         assert.strictEqual(await json.parseByStream('"\\udc00a\\u0041"'), String.fromCharCode(0xdc00) + 'aA')
         assert.strictEqual(await json.parseByStream('["\\uD83D","\\uDE00"]').then((a) => a.join('')), hi + lo)
-        //__proto__鍵: 建立同名自有屬性, 不改設原型(jsonparse以賦值建物件)
+        //__proto__鍵: 建立同名自有屬性, 不改設原型(串流解析, 不退回)
         let r = await json.parseByStream('{"__proto__":{"x":1},"y":2}')
         assert.deepStrictEqual(Object.keys(r), ['__proto__', 'y'])
         assert.strictEqual(Object.getPrototypeOf(r), Object.prototype)

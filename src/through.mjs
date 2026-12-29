@@ -22,6 +22,7 @@ function through(write, end, opts) {
     }
 
     let ended = false; let destroyed = false; let buffer = []; let _ended = false
+    let head = 0 //buffer中下一筆之索引, 不以shift取出(每次搬移其餘各筆, 暫停期間累積多筆時耗時隨筆數平方成長)
     let stream = new Stream()
     stream.readable = stream.writable = true
     stream.paused = false
@@ -35,8 +36,13 @@ function through(write, end, opts) {
     }
 
     function drain() {
-        while (buffer.length && !stream.paused) {
-            let data = buffer.shift()
+        while (head < buffer.length && !stream.paused) {
+            let data = buffer[head]
+            head++
+            if (head >= buffer.length || head >= 1024) { //已取出者定量移除, 不長期保留
+                buffer = buffer.slice(head)
+                head = 0
+            }
             if (data === null) {
                 return stream.emit('end')
             }
@@ -89,7 +95,7 @@ function through(write, end, opts) {
         if (destroyed) return
         destroyed = true
         ended = true
-        buffer.length = 0
+        buffer.length = head = 0
         stream.writable = stream.readable = false
         stream.emit('close')
         return stream
