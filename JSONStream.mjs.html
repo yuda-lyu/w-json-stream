@@ -29,7 +29,7 @@
 <nav >
     
     
-    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#WJsonStream">WJsonStream</a></li><li><a href="global.html#createParseStream">createParseStream</a></li><li><a href="global.html#createStringifyStream">createStringifyStream</a></li><li><a href="global.html#parse">parse</a></li><li><a href="global.html#parseByStream">parseByStream</a></li><li><a href="global.html#stringify">stringify</a></li><li><a href="global.html#stringifyByStream">stringifyByStream</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#WJsonStream">WJsonStream</a></li><li><a href="global.html#createParseStream">createParseStream</a></li><li><a href="global.html#createStringifyStream">createStringifyStream</a></li><li><a href="global.html#destroyStream">destroyStream</a></li><li><a href="global.html#parse">parse</a></li><li><a href="global.html#parseByStream">parseByStream</a></li><li><a href="global.html#stringify">stringify</a></li><li><a href="global.html#stringifyByStream">stringifyByStream</a></li></ul>
     
 </nav>
 
@@ -48,6 +48,7 @@
             <pre class="prettyprint source linenums"><code>//fork from: https://github.com/dominictarr/JSONStream/blob/master/index.js
 import Parser from 'jsonparse'
 import { Buffer } from 'buffer'
+import setOwnKey from 'wsemi/src/setOwnKey.mjs'
 import through from './through.mjs' //統一使用stream, 並改寫為es6, 避免重複減少打包體積
 
 
@@ -65,20 +66,47 @@ let C = Parser.C
 //JSON規定之數字文法, jsonparse對'1.'、'-.5'、'1.e5'、'-01'等亦會放行, 於NUMBER token時以此攔下
 let rxJsonNumber = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/
 
+//findTokenEnd, 重新走訪片段buf至第nth個token結束, 回傳該token最後一個位元組於片段內之位置; 只於報錯時呼叫(jsonparse之結構錯誤不帶位置)
+//st為開始處理該片段前之詞法狀態, nSkip為該片段開頭仍屬前一片段末字元之位元組數; 逐位元組餵入
+function findTokenEnd(buf, nth, st, nSkip) {
+    let p = new Parser()
+    let n = 0
+    p.onToken = function () {
+        n++
+    }
+    p.onError = function () {} //預設會拋錯: 數字遇無效字元而結束時, 該字元隨即報錯, 而此處只取token之位置
+    Object.assign(p, st)
+    for (let i = nSkip; i &lt; buf.length; i++) {
+        let bNumber = p.tState === C.NUMBER1 || p.tState === C.NUMBER3
+        //字串內之多位元組字元: 同jsonparse依首位元組取其長度而整個略過, 其後各位元組不論為何皆不影響token之分界
+        if (p.tState === C.STRING1 &amp;&amp; buf[i] >= 0x80) i += buf[i] >= 0xf0 ? 3 : (buf[i] >= 0xe0 ? 2 : 1)
+        else p.write(buf.subarray(i, i + 1))
+        if (n >= nth) {
+            return bNumber ? i - 1 : i //數字遇其後一個字元才結束
+        }
+    }
+    return buf.length - 1
+}
+
 // exports.parse = function (path, map) {
 /**
  * 建立JSON解析stream, 修改自JSONStream, 相對原版之修改(皆為對無效輸入由放行改為報錯, 或供parseByStream取單一根值):
  * (1)輸入結束時若JSON尚未完整(字串/陣列/物件未閉合, 字面值或數字不完整)則發error, 原版只發data與end而無error;
  * (2)嚴格化jsonparse放行之無效JSON: 尾隨逗號(如[1,]、{"a":1,})、值缺漏(如{"a":})、不合JSON文法之數字(如1.、-.5);
  * (3)字串片段(stream.write(string))各自轉為UTF-8位元組, 結尾之高代理暫存至下一片段併入, 不切開代理對(Buffer片段由jsonparse處理跨片段之多位元組字元);
- * (4)第3參數onRoot: 每完成一個根值(含0、false、空字串、null等假值)即以該值呼叫, 供取得整個根值而不依賴path(path為null時data只會送出真值之根)
+ * (4)第3參數onRoot: 每完成一個根值(含0、false、空字串、null等假值)即以該值呼叫, 供取得整個根值而不依賴data(null無法以data送出);
+ * (5)物件成員一律為自有屬性: 各種寫法之鍵與JSON.parse之結果相同;
+ * (6)第4參數withKey: 送出{ key, value }, 使null亦能送出(物件模式串流以null代表結束, 不能直接送出null), 此時不套用map;
+ * (7)路徑陣列內之空字串代表空字串鍵; 路徑為空陣列者送出根值, 含0、false、空字串;
+ * (8)錯誤訊息只含位置(整份輸入之UTF-8位元組位置, 自0起算; 字元錯誤為該字元, 其餘為該token之最後一個位元組), 不含輸入之字元
  *
  * @param {String|Array|null} [path] 過濾路徑, 同JSONStream
  * @param {Function} [map] 映射函數, 同JSONStream
  * @param {Function} [onRoot] 每完成一個根值之回呼函數, 回呼參數為該根值
+ * @param {Boolean} [withKey=false] 是否以{ key, value }送出
  * @returns {Stream} 回傳through風格之stream
  */
-function parse(path, map, onRoot) {
+function parse(path, map, onRoot, withKey) {
     let header
     let footer
     let failed = false //是否已發出error, 之後不再發第二個, 亦不做結尾檢查
@@ -103,6 +131,25 @@ function parse(path, map, onRoot) {
     //parser
     let parser = new Parser()
 
+    //feed, 將片段交給parser, 並記錄報錯時計算位置所需者: 該片段之前之位元組數, 開始處理該片段前之詞法狀態, 該片段內已完成之token數
+    let feeding = null
+    let nByte = 0
+    let nToken = 0
+    function feed(buf) {
+        feeding = { buf, nSkip: parser.bytes_remaining, st: { tState: parser.tState, string: parser.string } }
+        nToken = 0
+        parser.write(buf)
+        nByte += buf.length
+    }
+
+    //fail, 發出error(只發一次), 並停止處理其後之輸入
+    function fail(msg) {
+        if (failed) return
+        failed = true
+        parser.tState = C.STOP
+        stream.emit('error', new Error('Invalid JSON (' + msg + ')'))
+    }
+
     //carry, 字串片段結尾之高代理(其低代理在下一片段): 各片段獨立轉為UTF-8位元組時被切開之代理對會成為U+FFFD, 故暫存至下一片段併入
     let carry = ''
 
@@ -114,7 +161,7 @@ function parse(path, map, onRoot) {
                     chunk = carry + chunk
                 }
                 else {
-                    parser.write(Buffer.from(carry)) //Buffer片段無法與暫存之高代理成對, 先單獨寫出
+                    feed(Buffer.from(carry)) //Buffer片段無法與暫存之高代理成對, 先單獨寫出
                 }
                 carry = ''
             }
@@ -129,7 +176,7 @@ function parse(path, map, onRoot) {
                 }
                 chunk = Buffer.from(chunk)
             }
-            parser.write(chunk)
+            feed(chunk)
         },
         function (data) {
             if (data) {
@@ -138,7 +185,7 @@ function parse(path, map, onRoot) {
 
             //結尾仍暫存之高代理(其後無低代理)單獨寫出
             if (carry !== '') {
-                parser.write(Buffer.from(carry))
+                feed(Buffer.from(carry))
                 carry = ''
             }
 
@@ -146,11 +193,10 @@ function parse(path, map, onRoot) {
             if (!failed) {
                 //補一個空白: 頂層數字須遇到非數字字元才會結算(如'123', 不完整之數字如'-'亦於此報錯); 其餘狀態無影響(完整時略過, 字串內只附加, 未完成之字面值報錯而於onError改報提前結束)
                 flushing = true
-                parser.write(Buffer.from(' '))
+                feed(Buffer.from(' '))
                 flushing = false
-                if (!failed &amp;&amp; (parser.tState !== C.START || parser.stack.length > 0)) {
-                    failed = true
-                    stream.emit('error', new Error('Invalid JSON (Unexpected end of JSON input)'))
+                if (parser.tState !== C.START || parser.stack.length > 0) {
+                    fail('Unexpected end of JSON input')
                 }
             }
 
@@ -203,7 +249,7 @@ function parse(path, map, onRoot) {
             let c
             j++
 
-            if (key &amp;&amp; !key.recurse) {
+            if (key === '' || (key &amp;&amp; !key.recurse)) {
                 c = (j === this.stack.length) ? this : this.stack[j]
                 if (!c) return
                 if (!check(key, c.key)) {
@@ -217,7 +263,7 @@ function parse(path, map, onRoot) {
             else {
                 i++
                 let nextKey = path[i]
-                if (!nextKey) return
+                if (!nextKey &amp;&amp; nextKey !== '') return
                 while (true) {
                     c = (j === this.stack.length) ? this : this.stack[j]
                     if (!c) return
@@ -249,7 +295,14 @@ function parse(path, map, onRoot) {
             return element.key
         }).concat([this.key])
         let data = value
-        if (data != null) {
+        if (withKey) {
+            data = { key: this.key, value }
+            if (emitPath) {
+                data['path'] = actualPath
+            }
+            stream.queue(data)
+        }
+        else if (data != null) {
             if ((data = map ? map(data, actualPath) : data) != null) {
                 if (emitKey || emitPath) {
                     data = { value: data }
@@ -274,6 +327,12 @@ function parse(path, map, onRoot) {
     parser._onToken = parser.onToken
 
     parser.onToken = function (token, value) {
+        nToken++
+
+        //jsonparse以賦值寫入物件成員, 鍵名為__proto__時先建立同名自有屬性, 其後之賦值即寫入該自有屬性而不改設原型
+        if (this.state === C.VALUE &amp;&amp; this.mode === C.OBJECT &amp;&amp; this.key === '__proto__' &amp;&amp; this.value) {
+            setOwnKey(this.value, this.key, undefined)
+        }
 
         //嚴格化, 以下為jsonparse放行但JSON不允許者, 交由parseError報錯(同時將tState設為STOP, 之後之輸入不再處理)
         if (token === C.RIGHT_BRACE &amp;&amp; ((this.state === C.VALUE &amp;&amp; this.mode === C.OBJECT) || (this.state === C.KEY &amp;&amp; this.key !== undefined))) {
@@ -286,8 +345,7 @@ function parse(path, map, onRoot) {
         }
         if (token === C.NUMBER &amp;&amp; !rxJsonNumber.test(this.string)) {
             //1.、-.5、1.e5、-01
-            this.tState = C.STOP
-            return this.onError(new Error('Invalid JSON (Unexpected number)'))
+            return fail('Unexpected number at position ' + tokenPosition())
         }
 
         parser._onToken(token, value)
@@ -296,39 +354,48 @@ function parse(path, map, onRoot) {
                 //根值完成, stream.root為該根值(含假值), onRoot不依賴stream.queue(null代表結束故無法送出)
                 onRoot(stream.root)
             }
-            if (stream.root) {
-                if (!path) {
+            if (!path) {
+                if (withKey) {
+                    stream.queue({ key: undefined, value: stream.root })
+                }
+                else if (stream.root !== null) {
                     stream.queue(stream.root)
                 }
-                // count = 0
-                stream.root = null
             }
+            // count = 0
+            stream.root = null
         }
     }
 
-    parser.onError = function (err) {
-        failed = true
-        if (flushing &amp;&amp; err.message.includes('at position')) {
-            //結尾補空白結算數字時之字元錯誤(如僅有'-'), 錯誤實為輸入提前結束, 不顯示補入之空白
-            err = new Error('Invalid JSON (Unexpected end of JSON input)')
-        }
-        else if (err.message.includes('at position')) {
-            err.message = 'Invalid JSON (' + err.message + ')'
-        }
-        stream.emit('error', err)
+    //tokenPosition, 目前token最後一個位元組於整份輸入之位置
+    function tokenPosition() {
+        return nByte + findTokenEnd(feeding.buf, nToken, feeding.st, feeding.nSkip)
+    }
+
+    //jsonparse之三種錯誤(其訊息帶輸入之字元或值, 位置為片段內之位置), 改為固定詞彙加整份輸入之位置
+    parser.charError = function (buffer, i) {
+        //結尾補空白結算數字時之字元錯誤(如僅有'-'), 錯誤實為輸入提前結束, 不顯示補入之空白
+        fail(flushing ? 'Unexpected end of JSON input' : 'Unexpected character at position ' + (nByte + i))
+    }
+    parser.parseError = function () {
+        fail('Unexpected token at position ' + tokenPosition())
+    }
+    parser.onError = function (err) { //僅餘無效之UTF-8位元組由此報錯
+        let i = parseInt(err.message.split('at position ')[1], 10)
+        fail('Invalid UTF-8 character at position ' + (nByte + i))
     }
 
     function setHeaderFooter(key, value) {
         // header has not been emitted yet
         if (header !== false) {
             header = header || {}
-            header[key] = value
+            setOwnKey(header, String(key), value)
         }
 
         // footer has not been emitted yet but header has
         if (footer !== false &amp;&amp; header === false) {
             footer = footer || {}
-            footer[key] = value
+            setOwnKey(footer, String(key), value)
         }
     }
 
@@ -435,7 +502,7 @@ export default JSONStream
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 07:14:42 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 05:08:08 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
