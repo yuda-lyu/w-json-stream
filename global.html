@@ -29,7 +29,7 @@
 <nav >
     
     
-    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#WJsonStream">WJsonStream</a></li><li><a href="global.html#createParseStream">createParseStream</a></li><li><a href="global.html#createStringifyStream">createStringifyStream</a></li><li><a href="global.html#destroyStream">destroyStream</a></li><li><a href="global.html#parse">parse</a></li><li><a href="global.html#parseByStream">parseByStream</a></li><li><a href="global.html#stringify">stringify</a></li><li><a href="global.html#stringifyByStream">stringifyByStream</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#WJsonStream">WJsonStream</a></li><li><a href="global.html#createParseStream">createParseStream</a></li><li><a href="global.html#createStringifyStream">createStringifyStream</a></li><li><a href="global.html#destroyStream">destroyStream</a></li><li><a href="global.html#onNativePromise">onNativePromise</a></li><li><a href="global.html#parse">parse</a></li><li><a href="global.html#parseByStream">parseByStream</a></li><li><a href="global.html#stringify">stringify</a></li><li><a href="global.html#stringifyByStream">stringifyByStream</a></li></ul>
     
 </nav>
 
@@ -140,7 +140,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line307">line 307</a>
+        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line311">line 311</a>
     </li></ul></dd>
     
 
@@ -213,7 +213,9 @@
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>JSON反序列化的stream</p>
 <p>失敗之通道: 輸入結束時JSON尚未完整(截斷)、或遇尾隨逗號(如[1,])、值缺漏(如{&quot;a&quot;:})、不合JSON文法之數字(如1.)等無效內容時, 發出error事件(只發一次, 訊息只含UTF-8位元組位置而不含輸入之字元); 未監聽error事件時依EventEmitter慣例拋出
-filter或其元素無效時同步拋錯
+filter或其元素無效時同步拋錯; filter之函數回傳Promise(含thenable)時發出error事件
+寫入: write(chunk[, callback])與end([chunk][, callback]), chunk須為字串或Uint8Array(含Buffer), 可於任意位元組切開, 其他型別發出error事件; 字串一律以UTF-8處理, 不使用編碼參數; callback於處理後以null或Error呼叫一次
+銷毀(destroy)後不再處理輸入與發出close以外之事件
 null之送出: 物件模式之串流以null代表結束, 不能以data送出null, 故預設略過過濾所得之null值(巢狀於物件或陣列內之null不受影響); 須取得null者請給opt.withKey為true
 各種寫法之鍵(含以跳脫書寫者)與JSON.parse之結果相同
 串流特性之寬鬆(已知差異, 與parse、parseByStream不同): 允許多個根值串接(如{&quot;a&quot;:1}{&quot;b&quot;:2})、不檢查\u跳脫之十六進位位數(jsonparse特性)、
@@ -223,7 +225,7 @@ null之送出: 物件模式之串流以null代表結束, 不能以data送出null
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line197">line 197</a>
+        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line199">line 199</a>
     </li></ul></dd>
     
 
@@ -595,14 +597,14 @@ null之送出: 物件模式之串流以null代表結束, 不能以data送出null
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>JSON序列化的stream</p>
 <p>可接受之輸入同stringify(含Date、包裝物件、類別實例與原始值), 輸出同stringifyByStream
-失敗之通道: JSON.stringify得undefined之輸入(undefined、Symbol、沒有toJSON之函數)與根值之toJSON拋錯者同步拋錯; 其後之失敗發出一次error事件並結束(發close而不發end), 不再送出資料
-銷毀(destroy)後不再取用資料與發出其他事件; 失敗或銷毀時一併銷毀資料內尚未讀完之Readable stream(流動中者除外), 結束時皆移除於其上所加之監聽器</p></li></ul></dd>
+失敗之通道: 根值於呼叫當下即知無法序列化者同步拋錯(JSON.stringify得undefined之undefined、Symbol與沒有toJSON之函數, toJSON拋錯, 根值即為不可讀之Readable stream); 其後之失敗(含根值為Promise而解析為undefined、Symbol或函數者, 資料內層之Readable stream不可讀者)發出一次error事件並結束(發close而不發end), 不再送出資料
+銷毀(destroy)後不再取用資料與發出其他事件; 失敗或銷毀時一併銷毀資料內尚未讀完之Readable stream(流動中者除外), 含其後由資料內之Promise解析出者, 結束時皆移除於其上所加之監聽器</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line286">line 286</a>
+        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line298">line 298</a>
     </li></ul></dd>
     
 
@@ -914,6 +916,209 @@ null之送出: 物件模式之串流以null代表結束, 不能以data送出null
 
     
 
+    <h4 class="name" id="onNativePromise"><span class="type-signature"></span>onNativePromise<span class="signature">(v, onValue<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Boolean}</span></h4>
+
+    
+
+
+
+
+<dl class="details">
+    
+    <dt class="tag-description">Description:</dt>
+    <dd class="tag-description"><ul class="dummy"><li><p>對原生Promise掛上完成時之處理函數, 並使其拒絕不成為未處理之拒絕</p>
+<p>以Promise.prototype.then能否作用於該值判定, 故另一執行環境(vm、內嵌頁框)之原生Promise亦適用; 自訂之thenable不呼叫其then(可能因此開始執行, 如資料庫查詢建構器)</p></li></ul></dd>
+    
+
+    
+    <dt class="tag-source">Source:</dt>
+    <dd class="tag-source"><ul class="dummy"><li>
+        <a href="onNativePromise.mjs.html">onNativePromise.mjs</a>, <a href="onNativePromise.mjs.html#line13">line 13</a>
+    </li></ul></dd>
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+</dl>
+
+
+
+
+
+
+
+
+
+
+
+
+
+    <h5 class="h5-parameters">Parameters:</h5>
+    
+
+<table class="params">
+    <thead>
+    <tr>
+        
+        <th>Name</th>
+        
+
+        <th>Type</th>
+
+        
+        <th>Attributes</th>
+        
+
+        
+
+        <th class="last">Description</th>
+    </tr>
+    </thead>
+
+    <tbody>
+    
+
+        <tr>
+            
+                <td class="name"><code>v</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">*</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+
+                
+
+                
+                </td>
+            
+
+            
+
+            <td class="description last"><p>輸入任意資料</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>onValue</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+
+            <td class="description last"><p>輸入完成時之處理函數, 回呼參數為其值, 未給則不處理</p></td>
+        </tr>
+
+    
+    </tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<h5 class="h5-returns">Returns:</h5>
+
+        
+<div class="param-desc">
+    <p>回傳是否為原生Promise</p>
+</div>
+
+
+
+<dl class="param-type">
+    <dt>
+        Type
+    </dt>
+    <dd>
+        
+<span class="param-type">Boolean</span>
+
+
+
+    </dd>
+</dl>
+
+    
+
+
+
+        
+            
+
+    
+
     <h4 class="name" id="parse"><span class="type-signature"></span>parse<span class="signature">(path<span class="signature-attributes">opt</span>, map<span class="signature-attributes">opt</span>, onRoot<span class="signature-attributes">opt</span>, withKey<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Stream}</span></h4>
 
     
@@ -927,7 +1132,7 @@ null之送出: 物件模式之串流以null代表結束, 不能以data送出null
     <dd class="tag-description"><ul class="dummy"><li><p>建立JSON解析stream, 修改自JSONStream, 相對原版之修改(皆為對無效輸入由放行改為報錯, 或供parseByStream取單一根值):
 (1)輸入結束時若JSON尚未完整(字串/陣列/物件未閉合, 字面值或數字不完整)則發error, 原版只發data與end而無error;
 (2)嚴格化jsonparse放行之無效JSON: 尾隨逗號(如[1,]、{&quot;a&quot;:1,})、值缺漏(如{&quot;a&quot;:})、不合JSON文法之數字(如1.、-.5);
-(3)字串片段(stream.write(string))各自轉為UTF-8位元組, 結尾之高代理暫存至下一片段併入, 不切開代理對(Buffer片段由jsonparse處理跨片段之多位元組字元);
+(3)字串片段(stream.write(string))各自轉為UTF-8位元組, 結尾之高代理暫存至下一片段併入, 不切開代理對; 位元組片段可於任意位元組切開; 字串與位元組以外之片段發error;
 (4)第3參數onRoot: 每完成一個根值(含0、false、空字串、null等假值)即以該值呼叫, 供取得整個根值而不依賴data(null無法以data送出);
 (5)物件成員一律為自有屬性: 各種寫法之鍵與JSON.parse之結果相同;
 (6)第4參數withKey: 送出{ key, value }, 使null亦能送出(物件模式串流以null代表結束, 不能直接送出null), 此時不套用map;
@@ -938,7 +1143,7 @@ null之送出: 物件模式之串流以null代表結束, 不能以data送出null
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="JSONStream.mjs.html">JSONStream.mjs</a>, <a href="JSONStream.mjs.html#line62">line 62</a>
+        <a href="JSONStream.mjs.html">JSONStream.mjs</a>, <a href="JSONStream.mjs.html#line65">line 65</a>
     </li></ul></dd>
     
 
@@ -1391,7 +1596,7 @@ null之送出: 物件模式之串流以null代表結束, 不能以data送出null
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>以stream為基底的JSON.parse</p>
 <p>失敗之通道同parse: 輸入不是字串(含未給)、或為非空字串但不是合法JSON(含截斷、尾隨逗號、多個根值、空白)時reject(Error); 輸入為空字串時resolve空物件{}
-錯誤訊息只含位置(UTF-8位元組位置, 自0起算), 不含輸入之字元
+錯誤訊息只含位置(UTF-8位元組位置, 自0起算), 不含輸入之字元; 改以JSON.parse解析之輸入(見下)其訊息同parse而不含位置
 各種寫法之鍵(含以跳脫書寫者)與JSON.parse之結果相同
 輸入含孤立代理字元(如U+D800單獨出現)時, 串流所用之UTF-8位元組無法表示孤立代理(會被轉為U+FFFD); 輸入含代理碼元之跳脫(反斜線加u加U+D800至U+DFFF)或不足4位十六進位之跳脫時, jsonparse會損壞或放行無效內容;
 另輸入含前導零之整數(如007)時, jsonparse會放行; 這些情形皆改以JSON.parse解析(不串流), 使結果與parse相同
@@ -1560,7 +1765,7 @@ null之送出: 物件模式之串流以null代表結束, 不能以data送出null
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line219">line 219</a>
+        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line221">line 221</a>
     </li></ul></dd>
     
 
@@ -1716,14 +1921,14 @@ null之送出: 物件模式之串流以null代表結束, 不能以data送出null
 <p>輸出與JSON.stringify逐位相同(JSON.stringify有定義之輸入), 差異僅有: (1)JSON.stringify得undefined之頂層值(undefined、Symbol、沒有toJSON之函數)回傳空字串'';
 (2)值為Promise(含thenable, 及toJSON回傳者)時會等待其結果再序列化, 值為Readable stream時會讀取其內容序列化(皆為串流特性);
 (3)無遞迴深度限制(以堆疊迭代, 不會因巢狀過深而爆堆疊); (4)跨realm之包裝物件與toJSON不辨識
-失敗之通道: 序列化失敗(循環參照、BigInt、toJSON或getter拋錯, 資料內之Promise拒絕, Readable stream出錯、已結束、已銷毀或流動中)時reject, 一律回傳Promise(含原始值與undefined)
-結束時(成功或失敗)移除於Readable stream所加之監聽器; 失敗時一併銷毀資料內尚未讀完之Readable stream(流動中者除外)</p></li></ul></dd>
+失敗之通道: 序列化失敗(循環參照、BigInt、toJSON或getter拋錯, 資料內之Promise拒絕, Readable stream出錯、已結束、已銷毀、已被讀走一部分或流動中)時以原因本身reject(以假值拋錯或拒絕者為固定訊息), 一律回傳Promise(含原始值與undefined)
+結束時(成功或失敗)移除於Readable stream所加之監聽器; 失敗時一併銷毀資料內尚未讀完之Readable stream(流動中者除外), 含其後由資料內之Promise解析出者</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line236">line 236</a>
+        <a href="WJsonStream.mjs.html">WJsonStream.mjs</a>, <a href="WJsonStream.mjs.html#line238">line 238</a>
     </li></ul></dd>
     
 
@@ -1880,7 +2085,7 @@ null之送出: 物件模式之串流以null代表結束, 不能以data送出null
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 05:08:08 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Thu Dec 31 2026 18:24:27 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
