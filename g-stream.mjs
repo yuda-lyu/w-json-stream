@@ -176,10 +176,10 @@ async function testStream() {
 
         let filter
 
-        filter = '' //default
+        filter = '$*' //default
         console.log('test0', filter)
         await testParse('test0', filter)
-        // test0
+        // test0 $*
         // test0 parseStream data chunk= {
         //   value: {
         //     key: 'k1',

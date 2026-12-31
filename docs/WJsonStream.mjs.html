@@ -29,7 +29,7 @@
 <nav >
     
     
-    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#WJsonStream">WJsonStream</a></li><li><a href="global.html#createParseStream">createParseStream</a></li><li><a href="global.html#createStringifyStream">createStringifyStream</a></li><li><a href="global.html#destroyStream">destroyStream</a></li><li><a href="global.html#parse">parse</a></li><li><a href="global.html#parseByStream">parseByStream</a></li><li><a href="global.html#stringify">stringify</a></li><li><a href="global.html#stringifyByStream">stringifyByStream</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#WJsonStream">WJsonStream</a></li><li><a href="global.html#createParseStream">createParseStream</a></li><li><a href="global.html#createStringifyStream">createStringifyStream</a></li><li><a href="global.html#destroyStream">destroyStream</a></li><li><a href="global.html#onNativePromise">onNativePromise</a></li><li><a href="global.html#parse">parse</a></li><li><a href="global.html#parseByStream">parseByStream</a></li><li><a href="global.html#stringify">stringify</a></li><li><a href="global.html#stringifyByStream">stringifyByStream</a></li></ul>
     
 </nav>
 
@@ -153,7 +153,7 @@ async function parse(str) {
  * 以stream為基底的JSON.parse
  *
  * 失敗之通道同parse: 輸入不是字串(含未給)、或為非空字串但不是合法JSON(含截斷、尾隨逗號、多個根值、空白)時reject(Error); 輸入為空字串時resolve空物件{}
- * 錯誤訊息只含位置(UTF-8位元組位置, 自0起算), 不含輸入之字元
+ * 錯誤訊息只含位置(UTF-8位元組位置, 自0起算), 不含輸入之字元; 改以JSON.parse解析之輸入(見下)其訊息同parse而不含位置
  * 各種寫法之鍵(含以跳脫書寫者)與JSON.parse之結果相同
  * 輸入含孤立代理字元(如U+D800單獨出現)時, 串流所用之UTF-8位元組無法表示孤立代理(會被轉為U+FFFD); 輸入含代理碼元之跳脫(反斜線加u加U+D800至U+DFFF)或不足4位十六進位之跳脫時, jsonparse會損壞或放行無效內容;
  * 另輸入含前導零之整數(如007)時, jsonparse會放行; 這些情形皆改以JSON.parse解析(不串流), 使結果與parse相同
@@ -220,7 +220,9 @@ function parseByStream(str) {
  * JSON反序列化的stream
  *
  * 失敗之通道: 輸入結束時JSON尚未完整(截斷)、或遇尾隨逗號(如[1,])、值缺漏(如{"a":})、不合JSON文法之數字(如1.)等無效內容時, 發出error事件(只發一次, 訊息只含UTF-8位元組位置而不含輸入之字元); 未監聽error事件時依EventEmitter慣例拋出
- * filter或其元素無效時同步拋錯
+ * filter或其元素無效時同步拋錯; filter之函數回傳Promise(含thenable)時發出error事件
+ * 寫入: write(chunk[, callback])與end([chunk][, callback]), chunk須為字串或Uint8Array(含Buffer), 可於任意位元組切開, 其他型別發出error事件; 字串一律以UTF-8處理, 不使用編碼參數; callback於處理後以null或Error呼叫一次
+ * 銷毀(destroy)後不再處理輸入與發出close以外之事件
  * null之送出: 物件模式之串流以null代表結束, 不能以data送出null, 故預設略過過濾所得之null值(巢狀於物件或陣列內之null不受影響); 須取得null者請給opt.withKey為true
  * 各種寫法之鍵(含以跳脫書寫者)與JSON.parse之結果相同
  * 串流特性之寬鬆(已知差異, 與parse、parseByStream不同): 允許多個根值串接(如{"a":1}{"b":2})、不檢查\u跳脫之十六進位位數(jsonparse特性)、
@@ -274,8 +276,8 @@ async function stringify(data) {
  * 輸出與JSON.stringify逐位相同(JSON.stringify有定義之輸入), 差異僅有: (1)JSON.stringify得undefined之頂層值(undefined、Symbol、沒有toJSON之函數)回傳空字串'';
  * (2)值為Promise(含thenable, 及toJSON回傳者)時會等待其結果再序列化, 值為Readable stream時會讀取其內容序列化(皆為串流特性);
  * (3)無遞迴深度限制(以堆疊迭代, 不會因巢狀過深而爆堆疊); (4)跨realm之包裝物件與toJSON不辨識
- * 失敗之通道: 序列化失敗(循環參照、BigInt、toJSON或getter拋錯, 資料內之Promise拒絕, Readable stream出錯、已結束、已銷毀或流動中)時reject, 一律回傳Promise(含原始值與undefined)
- * 結束時(成功或失敗)移除於Readable stream所加之監聽器; 失敗時一併銷毀資料內尚未讀完之Readable stream(流動中者除外)
+ * 失敗之通道: 序列化失敗(循環參照、BigInt、toJSON或getter拋錯, 資料內之Promise拒絕, Readable stream出錯、已結束、已銷毀、已被讀走一部分或流動中)時以原因本身reject(以假值拋錯或拒絕者為固定訊息), 一律回傳Promise(含原始值與undefined)
+ * 結束時(成功或失敗)移除於Readable stream所加之監聽器; 失敗時一併銷毀資料內尚未讀完之Readable stream(流動中者除外), 含其後由資料內之Promise解析出者
  *
  * @param {*} data 輸入任意資料
  * @return {Promise} 回傳Promise，resolve代表序列化成功，回傳序列化字串，reject代表失敗，回傳錯誤訊息
@@ -283,18 +285,28 @@ async function stringify(data) {
 function stringifyByStream(data) {
     let stringified = ''
 
-    //原始值(含undefined、函數、Symbol)無需串流, 直接同stringify以JSON.stringify取得, 不再手拼字串(原做法對字串不跳脫、對NaN與Infinity原樣輸出而產生非法JSON)
-    if (data === null || typeof data !== 'object') {
-        return stringify(data)
-    }
-
     //pm
     let pm = genPm()
 
     //stringifyStream, 建構時即會取toJSON與檢查循環參照, 可能同步拋錯, 轉為reject
     let stringifyStream
     try {
-        stringifyStream = new JsonStreamStringify(data, null, null, false)
+
+        //函數與BigInt同JSON.stringify會取其toJSON, 而結果可能為Promise: 改以只有該toJSON之物件走串流
+        let root = data
+        if (typeof data === 'function' || typeof data === 'bigint') {
+            let toJSON = data.toJSON
+            if (typeof toJSON === 'function') {
+                root = { toJSON: (key) => toJSON.call(data, key) }
+            }
+        }
+
+        //其餘原始值(含undefined、函數、Symbol)無需串流亦不會失敗, 直接同stringify以JSON.stringify取得, 不再手拼字串(原做法對字串不跳脫、對NaN與Infinity原樣輸出而產生非法JSON); BigInt則由串流失敗, 原因同位於內層者
+        if (root === null || (typeof root !== 'object' &amp;&amp; typeof root !== 'bigint')) {
+            return stringify(root)
+        }
+
+        stringifyStream = new JsonStreamStringify(root, null, null, false)
     }
     catch (err) {
         pm.reject(err)
@@ -324,8 +336,8 @@ function stringifyByStream(data) {
  * JSON序列化的stream
  *
  * 可接受之輸入同stringify(含Date、包裝物件、類別實例與原始值), 輸出同stringifyByStream
- * 失敗之通道: JSON.stringify得undefined之輸入(undefined、Symbol、沒有toJSON之函數)與根值之toJSON拋錯者同步拋錯; 其後之失敗發出一次error事件並結束(發close而不發end), 不再送出資料
- * 銷毀(destroy)後不再取用資料與發出其他事件; 失敗或銷毀時一併銷毀資料內尚未讀完之Readable stream(流動中者除外), 結束時皆移除於其上所加之監聽器
+ * 失敗之通道: 根值於呼叫當下即知無法序列化者同步拋錯(JSON.stringify得undefined之undefined、Symbol與沒有toJSON之函數, toJSON拋錯, 根值即為不可讀之Readable stream); 其後之失敗(含根值為Promise而解析為undefined、Symbol或函數者, 資料內層之Readable stream不可讀者)發出一次error事件並結束(發close而不發end), 不再送出資料
+ * 銷毀(destroy)後不再取用資料與發出其他事件; 失敗或銷毀時一併銷毀資料內尚未讀完之Readable stream(流動中者除外), 含其後由資料內之Promise解析出者, 結束時皆移除於其上所加之監聽器
  *
  * @param {*} data 輸入任意資料
  * @return {Stream} 回傳Stream，為Nodejs的stream物件
@@ -333,16 +345,8 @@ function stringifyByStream(data) {
 function createStringifyStream(data) {
     //無法運行於web worker內, 因會被編譯成async function
 
-    //stream, 建構時即取得根值之toJSON結果
-    let stream = new JsonStreamStringify(data, null, null, false)
-
-    //check, 根值為undefined者(JSON.stringify得undefined)沒有JSON可送出
-    if (isundefined(stream.stack[0].value)) {
-        stream.destroy()
-        throw new Error(MSG_DATA)
-    }
-
-    return stream
+    //stream, 建構時即取得根值之toJSON結果; 第5參數為根值沒有JSON可送出時須失敗
+    return new JsonStreamStringify(data, null, null, false, true)
 }
 
 
@@ -376,7 +380,7 @@ export default WJsonStream
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 05:08:08 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Thu Dec 31 2026 18:24:27 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

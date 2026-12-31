@@ -1,4 +1,6 @@
+/* eslint-disable no-new-wrappers */
 import assert from 'assert/strict'
+import vm from 'vm'
 import json from '../src/WJsonStream.mjs'
 import JSONStream from '../src/JSONStream.mjs'
 import through from '../src/through.mjs'
@@ -49,6 +51,16 @@ function diffOwn(a, b, path = '$') {
 }
 
 let datas = (evs) => evs.filter((e) => e.type === 'data').map((e) => e.value)
+
+//依序記錄串流之事件
+function record(s) {
+    let evs = []
+    s.on('data', (d) => evs.push('data:' + (typeof d === 'object' ? JSON.stringify(d) : d)))
+    s.on('error', (e) => evs.push('error:' + e.message))
+    s.on('end', () => evs.push('end'))
+    s.on('close', () => evs.push('close'))
+    return evs
+}
 
 
 //規則帳本R9: 解析端之鍵、過濾、選項與輸入檢查
@@ -348,6 +360,237 @@ describe('unit-parse-input', function() {
         t.destroy()
         t.resume()
         assert.deepEqual(out, [])
+    })
+
+    //R9-13: 片段須為字串或Uint8Array(含Buffer), 後者以同一記憶體區段解讀; 其他型別發一次固定訊息之error(不含輸入值), 不靜默忽略亦不拋錯
+    it('should emit one error for a chunk that is neither a string nor bytes', function() {
+        let run = (chunks, last) => {
+            let s = json.createParseStream([true])
+            let evs = record(s)
+            for (let c of chunks) s.write(c)
+            if (last) s.end(...last)
+            else s.end()
+            return evs
+        }
+        let msg = 'Invalid JSON (Unexpected chunk: must be a string or Uint8Array)'
+        let proxy = new Proxy({}, {
+            get() {
+                throw new Error('secret')
+            }
+        })
+        let bads = [undefined, null, 123, 0, true, false, {}, [], [1, 2], new String('1'), () => {}, 1n, Symbol('s'), new ArrayBuffer(1), new DataView(new ArrayBuffer(1)), new Uint16Array([0x31]), new Int8Array([0x31]), new Uint8ClampedArray([0x31]), { [Symbol.toStringTag]: 'Uint8Array', length: 1, 0: 0x31 }, proxy]
+        for (let [i, v] of bads.entries()) {
+            assert.deepEqual(run(['[1,', v, '2]', v]), ['data:1', 'error:' + msg, 'end', 'close'], `case ${i}`)
+            if (v !== undefined && v !== null && typeof v !== 'function') assert.deepEqual(run(['[1,'], [v]), ['data:1', 'error:' + msg, 'end', 'close'], `end case ${i}`)
+        }
+        let text = '["' + String.fromCharCode(0x4e2d) + '",2]'
+        let bytes = new Uint8Array(Buffer.from(text))
+        let part = new Uint8Array(Buffer.from('xx' + text + 'yy')).subarray(2, 2 + bytes.length) //區段之前後另有內容
+        let other = vm.runInNewContext('(list) => Uint8Array.from(list)')([...bytes]) //另一執行環境
+        let tagged = Object.defineProperty(new Uint8Array(bytes), Symbol.toStringTag, { value: 'X' })
+        let want = ['data:' + String.fromCharCode(0x4e2d), 'data:2', 'end', 'close']
+        assert.deepEqual(run([text]), want)
+        for (let [i, v] of [bytes, part, other, tagged, Buffer.from(text), Buffer.from('xx' + text).subarray(2)].entries()) {
+            assert.deepEqual(run([v]), want, `bytes ${i}`)
+            assert.deepEqual(run([], [v]), want, `end bytes ${i}`)
+            assert.deepEqual(run([v.subarray(0, 3), v.subarray(3)]), want, `split bytes ${i}`)
+        }
+    })
+
+    //R9-14: 過濾之正則帶g或y者, 每次皆自0起比對, 不隔筆漏失; 使用端正則之lastIndex不變(含比對拋錯者)
+    it('should match every key when a filter RegExp has the g or y flag', async function() {
+        let text = '{"a1":1,"a2":2,"ba":3,"a3":{"a4":5},"b":4,"a5":6}'
+        for (let [flags, n, want] of [['', 0, [1, 2, 6]], ['', 2, [1, 2, 6]], ['g', 0, [1, 2, 6]], ['y', 0, [1, 2, 6]], ['gy', 0, [1, 2, 6]], ['gi', 5, [1, 2, 6]], ['y', 2, [1, 2, 6]]]) {
+            let rx = new RegExp('^a[125]', flags)
+            rx.lastIndex = n
+            assert.deepEqual(datas(await viaCreateParseStream(json, [text], [rx])), want, flags)
+            assert.equal(rx.lastIndex, n, flags)
+        }
+        let rx = /^a/g
+        assert.deepEqual(datas(await viaCreateParseStream(json, [text], [rx, rx])), [5])
+        assert.deepEqual(datas(await viaCreateParseStream(json, ['{"x":{"a1":1},"y":{"a1":2},"a2":3}'], [{ recurse: true }, rx])), [1, 2, 3])
+        assert.deepEqual(datas(await viaCreateParseStream(json, [text], [/a/y])), [1, 2, { a4: 5 }, 6]) //y者限自開頭起
+        assert.deepEqual(datas(await viaCreateParseStream(json, [text], [Object.freeze(/^a1/)])), [1])
+        rx.lastIndex = 3
+        rx.exec = () => {
+            throw new Error('exec')
+        }
+        assert.throws(() => json.createParseStream([rx]).write('{"a":1}'), { message: 'exec' })
+        assert.equal(rx.lastIndex, 3)
+    })
+
+    //R9-15: 過濾函數回傳Promise(含thenable)者以固定訊息發一次error, 不視為選中; 其拒絕不成為未處理之拒絕, 不呼叫自訂thenable之then
+    it('should emit one error when a filter function returns a promise', async function() {
+        let nThen = 0
+        let funs = [
+            async () => false,
+            async () => true,
+            () => Promise.reject(new Error('rejected')),
+            () => vm.runInNewContext('Promise.reject(new Error("other"))'),
+            () => ({
+                then: () => {
+                    nThen++
+                }
+            }),
+        ]
+        let un = []
+        let onUn = (e) => un.push(e.message)
+        let olds = process.listeners('unhandledRejection')
+        process.removeAllListeners('unhandledRejection')
+        process.on('unhandledRejection', onUn)
+        try {
+            for (let [i, f] of funs.entries()) {
+                for (let filter of [[f], [true, f], [{ recurse: true }, f]]) {
+                    let s = json.createParseStream(filter)
+                    let evs = record(s)
+                    s.write('{"a":{"b":1},')
+                    s.end('"c":{"b":2}}')
+                    assert.deepEqual(evs, ['error:invalid filter: a function must not return a Promise', 'end', 'close'], `case ${i}`)
+                }
+            }
+            await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+        finally {
+            process.removeAllListeners('unhandledRejection')
+            olds.forEach((g) => process.on('unhandledRejection', g))
+        }
+        assert.deepEqual([un, nThen], [[], 0])
+        assert.deepEqual(datas(await viaCreateParseStream(json, ['{"a":1,"b":2,"c":3}'], [(k) => (k === 'b' ? 0 : { k })])), [1, 3]) //其他回傳值以真假判斷
+    })
+
+    //R9-16: 銷毀後只發close: 其後之寫入、同一片段之其餘內容、結尾檢查皆不再發出任何事件, 亦不再呼叫過濾函數
+    it('should emit nothing but close after destroy', function() {
+        let text = '[1,2,3,x'
+        for (let when of ['before', 'data', 'paused']) {
+            let nCall = 0
+            let s = json.createParseStream([() => {
+                nCall++
+                return true
+            }])
+            let evs = record(s)
+            if (when === 'before') s.destroy()
+            if (when === 'data') s.on('data', () => s.destroy())
+            if (when === 'paused') s.pause()
+            assert.equal(s.destroyed, when === 'before')
+            s.write(text.slice(0, -1))
+            if (when === 'paused') s.destroy()
+            assert.equal(s.destroyed, true)
+            assert.equal(nCall, { before: 0, data: 1, paused: 3 }[when])
+            s.write('4,x')
+            s.resume()
+            s.end('5]')
+            assert.equal(s.queue('x'), s) //銷毀後之queue亦回傳串流, 可續接呼叫
+            assert.deepEqual(evs, { before: ['close'], data: ['data:1', 'close'], paused: ['close'] }[when], when)
+        }
+        //同一片段內其後有錯誤者
+        let s = json.createParseStream([true])
+        let evs = record(s)
+        s.on('data', () => s.destroy())
+        s.write(text)
+        s.write(123)
+        assert.deepEqual(evs, ['data:1', 'close'])
+        //結尾才結算之頂層數字
+        s = json.createParseStream([])
+        evs = record(s)
+        s.on('data', () => s.destroy())
+        s.end('12')
+        assert.deepEqual(evs, ['data:12', 'close'])
+        //過濾函數內銷毀而又回傳Promise者
+        s = json.createParseStream([async () => s.destroy()])
+        evs = record(s)
+        s.end('[1,2]')
+        assert.deepEqual(evs, ['close'])
+        //於error之處理函數內銷毀: 不再發header, footer, end
+        for (let t of ['{"n":1,"list":[1', '{"list":[1],"n":1']) {
+            s = JSONStream.parse('list.*')
+            evs = record(s)
+            s.on('header', () => evs.push('header'))
+            s.on('footer', () => evs.push('footer'))
+            s.on('error', () => s.destroy())
+            s.end(t)
+            assert.deepEqual(evs.slice(-2), ['error:Invalid JSON (Unexpected end of JSON input)', 'close'], t)
+        }
+    })
+
+    //R9-17: write與end之參數同Node(含編碼參數之位置): 回呼於呼叫後以null或錯誤呼叫一次; end之undefined與null視為未給片段
+    it('should call the callbacks of write and end once with null or the error', async function() {
+        let tick = () => new Promise((resolve) => setImmediate(resolve))
+        let mk = () => {
+            let s = json.createParseStream([true])
+            return { s, evs: record(s), calls: [] }
+        }
+        let cb = (o, name) => (...args) => o.calls.push([name, args.length, args[0] === null ? null : args[0].message])
+        let o = mk()
+        o.s.write('[1,', cb(o, 'w1'))
+        o.s.write(Buffer.from('2,'), 'utf8', cb(o, 'w2'))
+        o.s.write('3', 'utf8')
+        o.s.write(',', 'utf8', 'not a function')
+        assert.deepEqual([o.evs, o.calls], [['data:1', 'data:2', 'data:3'], []]) //不於呼叫當下
+        o.s.end('4]', cb(o, 'e1'))
+        assert.deepEqual(o.calls, [])
+        await tick()
+        assert.deepEqual(o.calls, [['w1', 1, null], ['w2', 1, null], ['e1', 1, null]])
+        assert.deepEqual(o.evs, ['data:1', 'data:2', 'data:3', 'data:4', 'end', 'close'])
+        for (let args of [[], [undefined], [null], [undefined, undefined], [undefined, 'fn'], ['fn'], [null, 'utf8', 'fn'], ['', 'utf8', 'fn'], ['', 'fn']]) {
+            let o = mk()
+            o.s.write('[1]')
+            assert.ok(o.s.end(...args.map((v) => (v === 'fn' ? cb(o, 'e') : v))) === o.s)
+            await tick()
+            assert.deepEqual([o.evs, o.calls], [['data:1', 'end', 'close'], args.includes('fn') ? [['e', 1, null]] : []], String(args))
+        }
+        //失敗: 該次與其後之回呼皆得所發出之錯誤
+        let msg = 'Invalid JSON (Unexpected character at position 1)'
+        o = mk()
+        o.s.write('[', cb(o, 'w1'))
+        o.s.write('x', cb(o, 'w2'))
+        o.s.write('1', cb(o, 'w3'))
+        o.s.end(cb(o, 'e'))
+        await tick()
+        assert.deepEqual(o.calls, [['w1', 1, null], ['w2', 1, msg], ['w3', 1, msg], ['e', 1, msg]])
+        o = mk()
+        o.s.write(123, cb(o, 'w'))
+        o.s.end('1', cb(o, 'e'))
+        await tick()
+        assert.deepEqual(o.calls.map((c) => c[2]), Array(2).fill('Invalid JSON (Unexpected chunk: must be a string or Uint8Array)'))
+        o = mk()
+        o.s.end('[1', cb(o, 'e'))
+        await tick()
+        assert.deepEqual(o.calls, [['e', 1, 'Invalid JSON (Unexpected end of JSON input)']])
+        //於error之處理函數內銷毀者, 該次之回呼仍得所發出之錯誤
+        for (let [name, m] of [['write', msg], ['end', 'Invalid JSON (Unexpected end of JSON input)']]) {
+            let o = mk()
+            o.s.on('error', () => o.s.destroy())
+            o.s[name](name === 'write' ? '[x' : '[1', cb(o, name))
+            await tick()
+            assert.deepEqual(o.calls, [[name, 1, m]])
+        }
+        //結束或銷毀後: 片段不處理, 回呼得固定訊息
+        let ignored = 'stream has ended or was destroyed: the input is ignored'
+        for (let kind of ['end', 'destroy', 'pause and end']) {
+            let o = mk()
+            if (kind === 'pause and end') o.s.pause()
+            if (kind === 'destroy') o.s.destroy()
+            else o.s.end('[]')
+            o.s.write('1', cb(o, 'w'))
+            o.s.end('1', cb(o, 'e1'))
+            o.s.end(cb(o, 'e2'))
+            await tick()
+            assert.deepEqual(o.calls, [['w', 1, ignored], ['e1', 1, ignored], ['e2', 1, ignored]], kind)
+        }
+        //write回傳是否可繼續寫入(未暫停)
+        o = mk()
+        assert.equal(o.s.write('['), true)
+        o.s.pause()
+        assert.equal(o.s.write('1'), false)
+        //移植之through以預設函數使用者
+        let t = through()
+        let got = []
+        t.on('data', (d) => got.push(d))
+        t.on('end', () => got.push('end'))
+        let r = await new Promise((resolve) => t.write(0, resolve))
+        assert.deepEqual([got, r], [[0], null])
+        r = await new Promise((resolve) => t.end(1, resolve))
+        assert.deepEqual([got, r], [[0, 1, 'end'], null])
     })
 
 })

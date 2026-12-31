@@ -183,6 +183,68 @@ describe(`unit-parse-chunk-boundary`, function() {
         assert.deepStrictEqual(get(ev), [{ key: 's', value: 'x' + String.fromCharCode(0xd7ff, 0xfffd) }])
     })
 
+    //R1-11: 位元組片段可於任意位元組切開(含一個字元被切成三段以上): 以每段1至4位元組之全部切法窮舉, 事件(資料、錯誤與其位置)皆與未切開時相同
+    it(`should give the same events in every way of cutting bytes when createParseStream`, function() {
+        let run = (chunks) => {
+            let s = json.createParseStream([true])
+            let evs = []
+            for (let ev of ['data', 'error', 'end']) s.on(ev, (v) => evs.push([ev, v instanceof Error ? v.message : v]))
+            for (let c of chunks) s.write(c)
+            s.end()
+            return JSON.stringify(evs)
+        }
+        //長度n之全部切法(每段1至4)
+        let memo = [[[]]]
+        let cuts = (n) => {
+            memo[n] = memo[n] || [1, 2, 3, 4].filter((k) => k <= n).flatMap((k) => cuts(n - k).map((c) => [k, ...c]))
+            return memo[n]
+        }
+        let [c2, c3, c4] = [0xe9, 0x4e2d, 0x1f600].map((c) => String.fromCodePoint(c))
+        let q = 0x22
+        let bad = (s) => `["error","Invalid JSON (${s})"]`
+        let table = [ //[位元組, 期望之事件]
+            ...[c2, c3, c4, c2 + c3 + c4, 'a' + c4 + 'b'].map((s) => [Buffer.from(`["${s}"]`), `["data","${s}"]`]),
+            ...[[c2, 6], [c3, 7], [c4, 8]].map(([s, i]) => [Buffer.from(`["${s}" 7]`), `["data","${s}"],` + bad(`Unexpected token at position ${i}`)]),
+            [Buffer.from(`["${c3}${c4}",x]`), `["data","${c3}${c4}"],` + bad('Unexpected character at position 11')],
+            [Buffer.from(`[${c3}]`), bad('Unexpected character at position 1')], //字串之外
+            ...[c2, c3, c4].map((s) => [Buffer.from(`["x${s}`).subarray(0, -1), bad('Unexpected end of JSON input')]), //輸入止於字元中間
+            [Buffer.from([0x5b, q, 0x61, 0xc3, 0xa9, 0xff, q]), bad('Invalid UTF-8 character at position 5')],
+            [Buffer.from([0x5b, 0x31, 0x20, q, 0xf0, q, 0x61, 0x62, q, 0x5d]), '["data",1],' + bad('Unexpected token at position 8')], //首位元組之後不為後續位元組者, 同樣取足其長度
+        ]
+        let n = 0
+        for (let [buf, want] of table) {
+            assert.strictEqual(run([buf]), `[${want},["end",null]]`)
+            //較長者之首尾各2位元組(皆為ASCII)不切, 只窮舉其間者: 每種切法建立一個解析器(各配置64KB), 數量過多時Node 26於Buffer之copy偶發自行中止
+            let edge = buf.length > 9 ? [2] : []
+            for (let cut of cuts(buf.length - 4 * edge.length).map((c) => [...edge, ...c, ...edge])) {
+                let i = 0
+                let got = run(cut.map((k) => {
+                    i += k
+                    return buf.subarray(i - k, i)
+                }))
+                n++
+                assert.strictEqual(got, `[${want},["end",null]]`, `${buf.toString('hex')} cut ${cut}`)
+            }
+        }
+        assert.ok(n > 1000, `n=${n}`)
+    })
+
+    //R1-12: 暫存之位元組為副本: 使用端寫入後改寫或重複使用其緩衝區不影響結果
+    it(`should not be affected when the caller reuses its buffer after write`, async function() {
+        let s = '"a' + emoji + String.fromCodePoint(0x4e2d) + emoji + '"'
+        let b = Buffer.alloc(1)
+        let st = json.createParseStream([])
+        let got = []
+        st.on('data', (d) => got.push(d))
+        for (let c of Buffer.from(s)) {
+            b[0] = c
+            st.write(b)
+            b[0] = 0
+        }
+        st.end()
+        assert.deepStrictEqual(got, [JSON.parse(s)])
+    })
+
     //R1-7: intoStream之reader(size)於小size時: 塊尾為高代理且下一碼為低代理則少取一碼, size為1時多取一碼; 其餘情形照原size切
     it(`should not split a surrogate pair when reader of intoStream is called with small sizes`, async function() {
         let run = (input, size) => new Promise((resolve) => {

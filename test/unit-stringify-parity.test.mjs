@@ -251,7 +251,7 @@ describe(`unit-stringify-parity`, function() {
         for (let v of [1, 'a', null, undefined, true, {}, []]) {
             assert.ok(json.stringifyByStream(v) instanceof Promise, `typeof ${typeof v}`)
         }
-        //BigInt與toJSON拋錯之函數(原始值路徑): 亦回傳rejected Promise, 不同步拋錯
+        //BigInt與toJSON拋錯之函數: 亦回傳rejected Promise, 不同步拋錯
         let pb = json.stringifyByStream(1n)
         assert.ok(pb instanceof Promise)
         await assert.rejects(() => pb)
@@ -261,7 +261,7 @@ describe(`unit-stringify-parity`, function() {
         }
         let pf = json.stringifyByStream(fn)
         assert.ok(pf instanceof Promise)
-        await assert.rejects(() => pf, /must be serializable to JSON/) //o2j之固定訊息(不帶原生錯誤文字)
+        await assert.rejects(() => pf, /^Error: boom-fn$/) //以原因本身拒絕, 同位於內層者
     })
 
     //R2-7: stringify(Promise版, 以o2j實作)與JSON.stringify相同, 無法序列化之頂層值回傳'', 失敗則reject(同stringifyByStream, 見R2-17)

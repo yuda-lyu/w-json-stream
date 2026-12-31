@@ -1,5 +1,6 @@
 import assert from 'assert/strict'
-import { Readable } from 'stream'
+import vm from 'vm'
+import { PassThrough, Readable } from 'stream'
 import json from '../src/WJsonStream.mjs'
 import JsonStreamStringify from '../src/JsonStreamStringify.mjs'
 import destroyStream from '../src/destroyStream.mjs'
@@ -676,6 +677,302 @@ describe('unit-stringify-source', function() {
             assert.ok(r.errors[0] instanceof TypeError)
         })
         assert.deepEqual(un, [])
+    })
+
+    //已被他人讀走一部分之來源: 讀過而未流動者, 讀過而流動中者
+    let partly = {
+        read: async () => {
+            let s = new Readable({ read() {} })
+            s.push('a')
+            s.push('b')
+            s.read(1)
+            return s
+        },
+        object: async () => {
+            let s = mkSource([1, 2], undefined, { objectMode: true })
+            assert.equal(s.read(), 1)
+            return s
+        },
+        paused: async () => {
+            let s = mkSource(['a', 'b'])
+            await new Promise((resolve) => s.once('data', () => {
+                s.pause()
+                resolve()
+            }))
+            return s
+        },
+        flowing: async () => {
+            let s = new Readable({ read() {} })
+            s.push('a')
+            await new Promise((resolve) => s.once('data', resolve))
+            return s
+        },
+    }
+    let MSG_PARTLY = 'Readable Stream was partly read before it was serialized. The data already read have been lost'
+    let MSG_FLOWING = 'Readable Stream is in flowing mode, data may have been lost'
+
+    //R8-21: 已有資料被他人讀走之來源不可只輸出其餘資料: 以固定訊息失敗, 根值與內層, 兩個入口皆然; 尚未被讀取者(剛建立, 已有緩衝, 已暫停, Readable.from)照常輸出
+    it('should refuse a source that was partly read and accept one that was not', async function() {
+        for (let [name, mk] of Object.entries(partly)) {
+            let message = name === 'flowing' ? MSG_FLOWING : MSG_PARTLY
+            let root = await mk()
+            let before = counts(root)
+            assert.throws(() => json.createStringifyStream(root), { message }, name)
+            await tick()
+            assert.equal(counts(root), before)
+            assert.equal(root.destroyed, name !== 'flowing') //流動中者由他人使用, 不銷毀
+            await assert.rejects(async () => json.stringifyByStream(await mk()), { message }, name)
+            for (let [place, wrap] of places) {
+                let r = await watch(json.createStringifyStream(wrap(await mk())))
+                assert.deepEqual([r.errors.map((e) => e.message), r.ended, r.closed, r.timeout], [[message], false, true, false], `${name} ${place}`)
+                await assert.rejects(async () => json.stringifyByStream(wrap(await mk())), { message }, `${name} ${place}`)
+            }
+        }
+        let fresh = [
+            () => mkSource(['a', 'b']),
+            () => mkSource(['a', 'b']).pause(),
+            () => Readable.from(['a', 'b'], { objectMode: false }),
+            () => {
+                let s = new PassThrough()
+                s.write('a')
+                s.end('b')
+                return s
+            },
+            () => {
+                let s = mkSource(['a', 'b'])
+                s.on('readable', () => {})
+                s.read(0)
+                return s
+            },
+        ]
+        for (let [i, mk] of fresh.entries()) {
+            for (let delay of [false, true]) {
+                let ss = [mk(), mk(), mk()]
+                if (delay) await tick(5)
+                assert.equal(await json.stringifyByStream(ss[0]), '"ab"', `case ${i}`)
+                let r = await watch(json.createStringifyStream({ x: [ss[1]], y: { z: ss[2] } }))
+                assert.deepEqual([r.text, r.errors], ['{"x":["ab"],"y":{"z":"ab"}}', []], `case ${i}`)
+            }
+        }
+        assert.equal(await json.stringifyByStream(Readable.from([1, 'x'])), '[1,"x"]')
+        let twice = mkSource(['a'])
+        await assert.rejects(() => json.stringifyByStream({ a: twice, b: twice }), { message: bads[0][2] }) //同一來源出現兩次: 首次由本輸出讀完, 第二次為已結束
+    })
+
+    //R8-22: 登記時即已不可讀或已被讀走一部分之內層來源: 不等前面之成員即失敗, 發error後close而不於呼叫當下拋錯; 其他來源(含其後者)一併釋放
+    it('should fail at once for an unreadable source behind a member that never settles', async function() {
+        let mks = [...[0, 1, 2, 3, 5, 10].map((i) => bads[i].slice(0, 2)), ...Object.entries(partly)]
+        for (let [name, mk] of mks) {
+            let message = await json.stringifyByStream([await mk()]).then(() => 'resolved', (e) => e.message)
+            for (let [place, wrap] of places) {
+                if (place === 'promise') continue //輪到時才得其值
+                let un = await collectUnhandled(async () => {
+                    let wait = new Readable({ read() {} })
+                    let after = new Readable({ read() {} })
+                    let bad = await mk()
+                    let inner = wrap(bad)
+                    if (place === 'toJSON') inner = { p: { toJSON: () => ({ wait2: new Promise(() => {}), bad }) } }
+                    let head = place === 'toJSON' ? {} : { never: new Promise(() => {}), wait }
+                    let r = await watch(json.createStringifyStream({ ...head, inner, after }))
+                    assert.deepEqual([r.errors.map((e) => e.message), r.ended, r.closed, r.timeout, r.dataAfterError], [[message], false, true, false, 0], `${name} ${place}`)
+                    await tick()
+                    assert.deepEqual([after.destroyed, counts(after), counts(wait)], [true, '0,0,0,0,0', '0,0,0,0,0'], `${name} ${place}`)
+                    assert.equal(wait.destroyed, place !== 'toJSON')
+                })
+                assert.deepEqual(un, [], `${name} ${place}`)
+            }
+        }
+        //多個者以資料中最前者之原因失敗
+        let mkErr = async (msg) => {
+            let s = new Readable({ read() {} })
+            s.on('error', () => {})
+            s.destroy(new Error(msg))
+            await tick()
+            return s
+        }
+        let [e1, e2, e3] = [await mkErr('e1'), await mkErr('e2'), await mkErr('e3')]
+        for (let v of [{ a: e1, b: e2, c: e3 }, { a: [[e1], e2], b: e3 }, [1, { a: { b: e1 } }, e2, [e3]]]) {
+            await assert.rejects(() => json.stringifyByStream(v), { message: 'e1' })
+        }
+        //不會被序列化者不計: 包裝物件上另掛之成員
+        // eslint-disable-next-line no-new-wrappers
+        for (let [w, want] of [[new Number(1), '1'], [new String('a'), '"a"'], [new Boolean(false), 'false']]) {
+            assert.equal(await json.stringifyByStream({ v: Object.assign(w, { s: e1 }) }), `{"v":${want}}`)
+        }
+        await assert.rejects(() => json.stringifyByStream({ v: Object.assign(Object(1n), { s: e1 }) }), /bigint/i)
+        //流動中而尚未送出資料者, 輪到時已暫停即可讀
+        let flow = new Readable({ read() {} })
+        flow.resume()
+        await tick()
+        let p = json.stringifyByStream({ slow: tick(20).then(() => 1), flow })
+        flow.pause()
+        flow.push('x')
+        flow.push(null)
+        assert.equal(await p, '{"slow":1,"flow":"x"}')
+    })
+
+    //R8-23: 尚未輪到之原生Promise拒絕時不成為未處理之拒絕, 以其原因失敗: 含另一執行環境者, 其then被改寫者; 自訂之thenable於輪到之前不呼叫其then
+    it('should mark native promises of any realm as handled before their turn', async function() {
+        let mks = [
+            [() => Promise.reject(new Error('pr')), /pr/],
+            [() => vm.runInNewContext('Promise.reject(new Error("pr"))'), /pr/],
+            [() => [{ deep: vm.runInNewContext('Promise.reject(new Error("pr"))') }], /pr/],
+            [() => Object.assign(Promise.reject(new Error('pr')), { then: 1 }), null], //其then不為函數者依一般物件序列化
+        ]
+        for (let [i, [mk, rx]] of mks.entries()) {
+            let un = await collectUnhandled(async () => {
+                let p = json.stringifyByStream({ slow: tick(20).then(() => 1), p: mk() })
+                if (rx) await assert.rejects(() => p, rx)
+                else assert.equal(await p, '{"slow":1,"p":{"then":1}}')
+            })
+            assert.deepEqual(un, [], `case ${i}`)
+        }
+        assert.equal(await json.stringifyByStream([vm.runInNewContext('Promise.resolve([1])')]), '[[1]]')
+        let evs = []
+        let th = {
+            then: (resolve) => {
+                evs.push('then')
+                resolve(2)
+            }
+        }
+        let slow = tick(20).then(() => {
+            evs.push('slow')
+            return 1
+        })
+        assert.equal(await json.stringifyByStream([slow, th]), '[1,2]')
+        assert.deepEqual(evs, ['slow', 'then'])
+    })
+
+    //R8-24: 於任一次送出時(data處理函數內)銷毀輸出: 不再取用資料, 不再持有資料與來源, 不留監聽器
+    it('should keep nothing when destroyed inside any data handler', async function() {
+        let mk = (note) => {
+            let src = mkSource(['x'])
+            let o = {
+                get k() {
+                    note()
+                    return 1
+                }
+            }
+            return { src, v: [1, { p: tick(5).then(() => o), q: tick(6).then(() => [2, 3]), s: tick(7).then(() => src), t: tick(8).then(() => 'x') }, { z: null }] }
+        }
+        for (let args of [[], [null, 2]]) { //無縮排與有縮排
+            let create = (v) => new JsonStreamStringify(v, ...args)
+            let total = 0
+            await new Promise((resolve) => create(mk(() => {}).v).on('data', () => total++).on('end', resolve))
+            assert.ok(total > 15, `total=${total}`)
+            for (let k = 1; k <= total; k++) {
+                let after = 0
+                let n = 0
+                let { src, v } = mk(() => {
+                    if (n >= k) after++
+                })
+                let out = create(v)
+                let evs = []
+                for (let ev of ['end', 'error']) out.on(ev, () => evs.push(ev))
+                out.on('data', () => {
+                    n++
+                    if (n === k) out.destroy()
+                })
+                await new Promise((resolve) => out.on('close', resolve))
+                await tick(12)
+                assert.deepEqual([evs, n, after, out.stack.length, out.sources.size, out.promises.size, counts(src)], [[], k, 0, 0, 0, 0, '0,0,0,0,0'], `k=${k}`)
+            }
+        }
+    })
+
+    //R8-25: 失敗或銷毀後, 資料內之Promise(尚未輪到者與等待中者)才解析出之來源一併釋放(流動中者除外); 尚未輪到之thenable不呼叫其then
+    it('should destroy sources that promises in the data give after the output failed', async function() {
+        let mkSrc = () => new Readable({ read() {} })
+        let until = async (cond) => {
+            while (!cond()) await tick() //不成立者由mocha之時限判為失敗
+        }
+        let wraps = [
+            (s) => Promise.resolve(s),
+            (s) => tick(5).then(() => s),
+            (s) => vm.runInNewContext('(v) => Promise.resolve(v)')(s),
+            (s) => ({ x: [Promise.resolve({ y: [s] })] }),
+            (s) => Promise.resolve({ y: Promise.resolve([s]) }),
+        ]
+        let un = await collectUnhandled(async () => {
+            for (let [i, wrap] of wraps.entries()) {
+                let [s1, s2, flow] = [mkSrc(), mkSrc(), mkSrc()]
+                flow.resume()
+                await tick()
+                await assert.rejects(() => json.stringifyByStream({ b: 1n, a: wrap(s1), f: wrap(flow), r: Promise.reject(new Error('later')) }), /bigint/i)
+                let out = json.createStringifyStream([new Promise(() => {}), wrap(s2)])
+                out.on('data', () => {})
+                assert.equal(out.promises.size, 2)
+                await until(() => out.promises.size === 1) //輪到首個而等待其結果, 等待中者不計
+                out.destroy()
+                assert.equal(out.promises.size, 0)
+                await until(() => s1.destroyed && s2.destroyed)
+                await tick(5)
+                assert.deepEqual([s1.destroyed, s2.destroyed, flow.destroyed, counts(s1), counts(s2)], [true, true, false, '0,0,0,0,0', '0,0,0,0,0'], `case ${i}`)
+            }
+            //等待中之Promise與thenable: 其後才得之來源
+            for (let isNative of [true, false]) {
+                let s = mkSrc()
+                let give = null
+                let p = new Promise((resolve) => {
+                    give = resolve
+                })
+                let called = false
+                let th = {
+                    then: (resolve) => {
+                        called = true
+                        p.then(resolve)
+                    }
+                }
+                let out = json.createStringifyStream({ a: isNative ? p : th })
+                out.on('data', () => {})
+                await until(() => isNative ? out.promises.size === 0 : called) //已輪到而等待其結果
+                out.destroy()
+                give({ s })
+                await until(() => s.destroyed)
+                await tick(5)
+                assert.equal(counts(s), '0,0,0,0,0')
+            }
+        })
+        assert.deepEqual(un, [])
+        let nThen = 0
+        let th = {
+            then: () => {
+                nThen++
+            }
+        }
+        await assert.rejects(() => json.stringifyByStream([1n, th]), /bigint/i)
+        await tick()
+        assert.equal(nThen, 0)
+        //成功者: 各Promise皆已取用, 其來源由輸出讀完, 不另銷毀
+        let s = mkSource(['q'], undefined, { autoDestroy: false })
+        let out = json.createStringifyStream([Promise.resolve(s), Promise.resolve(1)])
+        let r = await watch(out)
+        assert.deepEqual([r.text, s.destroyed, out.promises.size], ['["q",1]', false, 0])
+    })
+
+    //R8-26: 登記來源時不逐一走訪位元組陣列等之元素(必為數字或BigInt, 不含來源), 大型者才不因此變慢; 輸出不受影響
+    it('should not look for sources inside the elements of typed arrays', async function() {
+        let get = Object.getOwnPropertyDescriptor
+        for (let v of [new Uint8Array([1, 2, 3]), new Float64Array([0.5, NaN]), new BigInt64Array(2), new DataView(new ArrayBuffer(4))]) {
+            for (let data of [v, { a: [v] }]) {
+                let n = 0
+                Object.getOwnPropertyDescriptor = (o, k) => {
+                    n += o === v ? 1 : 0
+                    return get(o, k)
+                }
+                let out = null
+                try {
+                    out = json.createStringifyStream(data)
+                }
+                finally {
+                    Object.getOwnPropertyDescriptor = get
+                }
+                assert.equal(n, 0, v.constructor.name)
+                let r = await watch(out)
+                if (v instanceof BigInt64Array) assert.match(r.errors[0].message, /bigint/i)
+                else assert.equal(r.text, JSON.stringify(data))
+            }
+        }
     })
 
     //R8-13: 瀏覽器端之串流沒有destroy, 以destroyStream補上: 失敗與銷毀之結果須與Node內建者相同(Node內沿用內建之destroy)

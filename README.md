@@ -49,12 +49,12 @@ Special thanks to the original authors for their outstanding contributions — w
 
 These differences are kept on purpose (they come from streaming or from the underlying parser):
 
-- `stringify` and `stringifyByStream`: a top-level value for which `JSON.stringify` gives `undefined` (`undefined`, a Symbol, or a function without `toJSON`) gives `''`. A top-level function that has a `toJSON` is written as the result of that method, the same as `JSON.stringify`.
-- `stringify` and `stringifyByStream` accept and refuse the same values: both **reject** when the value can not be serialized (circular reference, `BigInt`, a `toJSON` or getter that throws). `stringify` rejects with a fixed message and keeps the reason in `cause`; `stringifyByStream` rejects with the reason itself.
-- `stringifyByStream` and `createStringifyStream`: a value that is a Promise (or any thenable), including the value returned by a `toJSON`, is awaited, and a Readable stream value is read into the output (see [Readable streams inside the data](#readable-streams-inside-the-data)); there is no recursion depth limit. Wrapper objects (`Number`, `String`, `Boolean`, `BigInt`) or `toJSON` methods that come from another realm (such as an iframe) are not recognized.
-- `createStringifyStream` accepts the same input as `stringify`, and throws `invalid data: must be serializable to JSON` when `JSON.stringify` would give `undefined`, because a stream has no JSON to send then.
+- `stringify` and `stringifyByStream`: a top-level value for which `JSON.stringify` gives `undefined` (`undefined`, a Symbol, or a function without `toJSON`) gives `''`; for `stringifyByStream` also a top-level Promise that gives such a value. A top-level function that has a `toJSON` is written as the result of that method, the same as `JSON.stringify`.
+- `stringify` and `stringifyByStream` accept and refuse the same values: both **reject** when the value can not be serialized (circular reference, `BigInt`, a `toJSON` or getter that throws). `stringify` rejects with a fixed message and keeps the reason in `cause`; `stringifyByStream` rejects with the reason itself, or with that fixed message when the reason is a falsy value such as `undefined`.
+- `stringifyByStream` and `createStringifyStream`: a value that is a Promise (or any thenable), including the value returned by the `toJSON` of any value, is awaited, and a Readable stream value is read into the output (see [Readable streams inside the data](#readable-streams-inside-the-data)); there is no recursion depth limit. Wrapper objects (`Number`, `String`, `Boolean`, `BigInt`) or `toJSON` methods that come from another realm (such as an iframe) are not recognized.
+- `createStringifyStream` accepts the same input as `stringify`, except that a value for which `JSON.stringify` would give `undefined` fails with `invalid data: must be serializable to JSON`, because a stream has no JSON to send then. A failure of the top-level value that is known at the call is **thrown** (no JSON to send, a `toJSON` that throws, a Readable stream that can not be read). Every later failure is an `error` event followed by `close`, including a top-level Promise that rejects or gives `undefined`, a function or a Symbol.
 - `parseByStream`: an integer literal made only of digits that a number can not represent exactly (such as `12345678901234567890` or `9007199254740993`) is returned as a **string** (a property of the underlying `jsonparse`, it keeps big ids intact), while `parse` returns a number.
-- `parseByStream` hands the text to `JSON.parse` (no streaming) when it contains a lone surrogate, a surrogate escape (U+D800 to U+DFFF), a `\u` escape with fewer than 4 hex digits, or an integer with leading zeros, because the stream parser can not read these exactly. The result is then the same as `parse`.
+- `parseByStream` hands the text to `JSON.parse` (no streaming) when it contains a lone surrogate, a surrogate escape (U+D800 to U+DFFF), a `\u` escape with fewer than 4 hex digits, or an integer with leading zeros, because the stream parser can not read these exactly. The result is then the same as `parse`, including the fixed message `invalid str: must be a valid JSON text` for invalid JSON, which has no position.
 - `createParseStream` is a stream and is more lenient than `parse`: several root values may follow each other (`{"a":1}{"b":2}`), `\u` escapes are not checked for hex digits (a colon is accepted), integers with leading zeros and unrepresentable digit-only integers arrive as strings, and a lone surrogate becomes U+FFFD.
 - `createParseStream` skips a selected value that is `null`, because an object mode stream can not send `null` as data. `null` inside a selected object or array is kept. Use `{ withKey: true }` to receive every selected value (see [用法](#用法)).
 - Keys give the same result as `JSON.parse` however they are written in the text.
@@ -63,9 +63,10 @@ These differences are kept on purpose (they come from streaming or from the unde
 
 `stringifyByStream` and `createStringifyStream` treat the Readable streams found in the data as follows:
 
-- The first failure ends the output: `stringifyByStream` rejects, and the stream of `createStringifyStream` emits `error` once, then `close`, and no `end` or further data. This also applies to a stream that fails before its turn to be read.
-- A stream that has already failed gives its own error. A stream that has ended, was destroyed, or is flowing (somebody else is reading it) gives a fixed message, because its data can not be read completely.
-- When the output fails or is destroyed, the streams in the data that were not read to the end are destroyed too, except the ones that are flowing.
+- The first failure ends the output: `stringifyByStream` rejects, and the stream of `createStringifyStream` emits `error` once, then `close`, and no `end` or further data. This also applies to a stream that fails, or can not be read any more, before its turn to be read: the output does not wait for the members before it.
+- When the top-level value itself is a stream that can not be read, `createStringifyStream` throws at the call, and `stringifyByStream` rejects.
+- A stream that has already failed gives its own error. A stream that has ended, was destroyed, was partly read, or is flowing (somebody else is reading it) gives a fixed message, because its data can not be read completely. The stream polyfill in a browser does not tell whether a stream was partly read, so this one case is not detected there.
+- When the output fails or is destroyed, the streams in the data that were not read to the end are destroyed too, except the ones that are flowing. This includes the streams that promises in the data give later.
 - The listeners added to the streams are removed when the output succeeds, fails or is destroyed.
 - After `destroy()` the output stream reads no more data (no `toJSON` or getter is called) and emits only `close`.
 
@@ -394,10 +395,10 @@ async function testStream() {
 
         let filter
 
-        filter = '' //default
+        filter = '$*' //default
         console.log('test0', filter)
         await testParse('test0', filter)
-        // test0
+        // test0 $*
         // test0 parseStream data chunk= {
         //   value: {
         //     key: 'k1',
@@ -626,11 +627,31 @@ ps.end('ue,null]}')
 
 `createParseStream(filter, opt)`:
 
-- `filter`: `undefined` or `null` means `'$*'` (each child of the root, sent as `{ value, key }`). A string is split by `.`; an array holds one element per level: a string (key name, `''` is the empty key), a boolean (`true` is any key), a RegExp, a function or an object. An empty array `[]` selects the root value. Anything else throws.
+- `filter`: `undefined` or `null` means `'$*'` (each child of the root, sent as `{ value, key }`). A string is split by `.`; an array holds one element per level: a string (key name, `''` is the empty key), a boolean (`true` is any key), a RegExp, a function or an object. An empty array `[]` selects the root value. Anything else throws. A RegExp is tested from the start of every key, whatever its flags are. A function must give its result directly: one that returns a Promise makes the stream emit `error`.
 - `opt.withKey`: `true` sends every selected value as `{ key, value }`, where `value` may be `null` and `key` is the key name or the array index (`undefined` for the root value). Default `false`.
 - `opt.debug`, `opt.funLog`: `opt` that is not a plain object, or has an invalid value, is treated as not given; with `debug: true` a warning is written by `funLog` (default `console.warn`), without the given value.
 
+The stream of `createParseStream`:
+
+- `write(chunk, callback)` and `end(chunk, callback)`: `chunk` is a string or a `Uint8Array` (such as a `Buffer`) of UTF-8 bytes, which may be cut at any byte. Any other chunk emits `error`. The encoding argument of Node is accepted and not used. `end()`, `end(undefined)` and `end(null)` end without a chunk.
+- `callback` is called once, after the call has returned, with `null`, or with the error when the input is invalid or was ignored because the stream has ended or was destroyed.
+- After `destroy()` the input is ignored and only `close` is emitted.
+
 ## Breaking changes
+
+### Later than 1.0.113
+
+1. **A stream in the data that was already partly read is refused** by `stringifyByStream` and `createStringifyStream`, with `Readable Stream was partly read before it was serialized. The data already read have been lost`. What to do: pass streams that nobody has read from, or put the data already read and the rest into a new stream.
+2. **`stringifyByStream` rejects with the reason itself when the top-level value fails**, the same as for a value inside the data: the error thrown by the `toJSON`, or `Unknown type "bigint". Please file an issue!` for a `BigInt`. The fixed message `invalid data: must be serializable to JSON` remains for a falsy reason. What to do: read the error itself, not its `cause`. `stringify` keeps the fixed message with the reason in `cause`.
+3. **`createStringifyStream` fails when a top-level Promise gives `undefined`, a function or a Symbol**: `error` with `invalid data: must be serializable to JSON`, then `close`, and no `end`. What to do: handle `error`, or let the Promise give a value that has a JSON form.
+4. **`stringifyByStream` awaits a Promise returned by the `toJSON` of a top-level function or `BigInt`**, the same as `createStringifyStream`. `stringify` does not await it, the same as `JSON.stringify`.
+5. **A stream in the data that can not be read fails the output at once**, without waiting for the members before it. What to do: do not count on receiving the data of the members before it.
+6. **When the output fails or is destroyed, the streams that promises in the data give later are destroyed too.** What to do: do not reuse them.
+7. **`createParseStream` emits `error` for a chunk that is neither a string nor a `Uint8Array`**: `Invalid JSON (Unexpected chunk: must be a string or Uint8Array)`. What to do: convert the chunk before `write`, such as `JSON.stringify(value)` for an object or `new Uint8Array(buffer)` for an `ArrayBuffer`.
+8. **A `filter` function of `createParseStream` that returns a Promise makes the stream emit `error`**: `invalid filter: a function must not return a Promise`. What to do: use a synchronous function; do asynchronous checks in the `data` handler.
+9. **The stream of `createParseStream` emits nothing but `close` after `destroy()`**: the rest of the current chunk and later input are ignored. What to do: call `end()` instead when the remaining data are needed.
+
+Also changed, no change needed: bytes given to `createParseStream` may be cut at any place, including a character cut into three or more chunks; a RegExp in `filter` with the `g` or `y` flag matches every key and keeps its `lastIndex`; `write` and `end` of `createParseStream` call their callback, and `end(undefined)` ends without a chunk; a native Promise of another realm in the data that rejects before its turn does not become an unhandled rejection.
 
 ### Later than 1.0.112
 
@@ -649,7 +670,7 @@ Also fixed, no change needed: keys give the same result as `JSON.parse` however 
 
 Changes since 1.0.95 (defect fixes; the behavior before was wrong or lossy, but code that relied on it may need a change):
 
-1. **Invalid JSON is no longer swallowed.** `parse(str)` and `parseByStream(str)` now **reject** (with an `Error`) when `str` is a non-empty string that is not valid JSON, including truncated text (`'[1,2,'`), trailing commas (`'[1,]'`), missing values (`'{"a":}'`), numbers such as `'1.'`, several root values (`'1 2'`) and whitespace only. Before, `parse` resolved `{}` (indistinguishable from a valid `{}`) and `parseByStream` resolved `{}`, `undefined` or a partial value. An empty string still resolves `{}` (for non-string input see item 1 above). To keep the old lenient behavior: `parse(str).catch(() => ({}))`.
+1. **Invalid JSON is no longer swallowed.** `parse(str)` and `parseByStream(str)` now **reject** (with an `Error`) when `str` is a non-empty string that is not valid JSON, including truncated text (`'[1,2,'`), trailing commas (`'[1,]'`), missing values (`'{"a":}'`), numbers such as `'1.'`, several root values (`'1 2'`) and whitespace only. Before, `parse` resolved `{}` (indistinguishable from a valid `{}`) and `parseByStream` resolved `{}`, `undefined` or a partial value. An empty string still resolves `{}` (for non-string input see item 1 of [Later than 1.0.112](#later-than-10112)). To keep the old lenient behavior: `parse(str).catch(() => ({}))`.
 2. **`createParseStream` reports truncated and invalid input.** The stream now emits `error` when the input ends before the JSON is complete (before: only `data` and `end`) and for trailing commas, missing values and invalid numbers. As with any `EventEmitter`, an `error` without a listener throws.
 3. **`parseByStream` and `stringifyByStream` always return a Promise** (before, `parseByStream('null')`, `parseByStream('')` and `stringifyByStream` of a primitive returned a plain value). `parseByStream(' null ')` now resolves `null` (before: `undefined`).
 4. **`parseByStream` of non-string input no longer coerces it to text** (`parseByStream(123)` gave `123`). It resolved `{}` up to 1.0.112 and rejects in later versions, the same as `parse`.

@@ -29,9 +29,23 @@ function through(write, end, opts) {
 
     //  stream.autoPause   = !(opts && opts.autoPause   === false)
     stream.autoDestroy = !(opts && opts.autoDestroy === false)
+    stream.destroyed = false
 
-    stream.write = function (data) {
-        write.call(this, data)
+    //callback, write與end之回呼: 皆於呼叫後才以null或Error呼叫一次, 同Node之介面
+    function callback(cb, err) {
+        if (typeof cb === 'function') {
+            process.nextTick(cb, err || null)
+        }
+    }
+    function ignored() {
+        return new Error('stream has ended or was destroyed: the input is ignored')
+    }
+
+    //參數同Node之write(data[, encoding][, cb]), encoding不使用; 銷毀後不處理. write函數回傳Error者交予回呼
+    stream.write = function (data, encoding, cb) {
+        cb = typeof encoding === 'function' ? encoding : cb
+        let err = destroyed ? null : write.call(this, data)
+        callback(cb, err || (stream.writable ? null : ignored()))
         return !stream.paused
     }
 
@@ -53,7 +67,7 @@ function through(write, end, opts) {
     }
 
     stream.queue = stream.push = function (data) {
-        if (_ended) return stream
+        if (_ended || destroyed) return stream
         if (data === null) _ended = true
         buffer.push(data)
         drain()
@@ -77,23 +91,35 @@ function through(write, end, opts) {
 
     function _end () {
         stream.writable = false
-        end.call(stream)
+        let err = end.call(stream)
         if (!stream.readable && stream.autoDestroy) {
             stream.destroy()
         }
+        return err
     }
 
-    stream.end = function (data) {
-        if (ended) return
+    //參數同Node之end([data][, encoding][, cb]), data為undefined或null者視為未給
+    stream.end = function (data, encoding, cb) {
+        if (typeof data === 'function') {
+            cb = data
+            data = null
+        }
+        else if (typeof encoding === 'function') {
+            cb = encoding
+        }
+        if (ended) {
+            callback(cb, ignored())
+            return
+        }
         ended = true
-        if (arguments.length) stream.write(data)
-        _end() // will emit or queue
+        if (data !== undefined && data !== null) stream.write(data)
+        callback(cb, _end()) // will emit or queue
         return stream
     }
 
     stream.destroy = function () {
         if (destroyed) return
-        destroyed = true
+        destroyed = stream.destroyed = true
         ended = true
         buffer.length = head = 0
         stream.writable = stream.readable = false

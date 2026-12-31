@@ -25,7 +25,8 @@ jsonparse為位元組導向之容錯解析器,不是嚴格JSON驗證器;`createP
 
 - `intoStream`以`Readable`之`size`(highWaterMark=16384)對字串`slice`,單位是UTF-16碼元,代理對跨邊界時半個代理對轉UTF-8成U+FFFD。包裝前綴之長度會改變邊界落點(原包裝前綴15碼元),所以對拍掃描要涵蓋邊界前後數十個位移,不能只掃新版之落點。
 - 重現H3之測試資料: 偶數個補充平面字元剛好對齊偶數邊界而不會壞;`'a' + 補充平面字元 * N`之奇數前綴才每個邊界都切開(R1-6曾因此在修前版誤綠)。
-- 修法選字串碼元運算而非先轉Buffer: 不依賴`TextEncoder`/`Buffer`差異,瀏覽器polyfill與Node一致;Buffer片段由jsonparse之`temp_buffs`處理跨片段多位元組字元。
+- 修法選字串碼元運算而非先轉Buffer: 不依賴`TextEncoder`/`Buffer`差異,瀏覽器polyfill與Node一致。
+- jsonparse之`temp_buffs`只接合兩段: 首段自存後,下一片段須一次給足`bytes_remaining`,否則以片段之長度繼續讀而算錯(一個字元切成三段以上之有效輸入會報錯)。補救在寫入端: 不足者留到下一片段。把[片段結尾不完整之位元組]一律自行留置亦可,但無效位元組與字串外之錯誤會延後才報,位置亦須另算,故只在`bytes_remaining`不為0時留置。切法之測試以全部切法窮舉(每段1至4位元組),只測逐位元組或兩段者看不出。
 
 ## 四、through風格stream之事件與結尾檢查
 
@@ -72,3 +73,19 @@ jsonparse之結構錯誤不帶位置,詞法錯誤之位置為片段內之位置.
 ## 十一、from2之繼承方式
 
 `from2.ctor()`所得之建構函數不加`new`亦可呼叫,改寫成`class`即失去此行為,故以`util`之`inherits`取代同名套件(瀏覽器端之stream polyfill本即帶入`util`,產物不增加模組).
+
+## 十二、來源串流與Promise之判定(2026-12-31實測,Node 26)
+
+- [已被讀走一部分]取`_readableState.dataEmitted`(即`readableDidRead`): 只掛`readable`監聽而未`read()`者不成立;`read()`後以`unshift`放回者仍成立.瀏覽器端之stream polyfill沒有此欄位,亦無其他欄位可代替.
+- 登記來源時即檢查,會把走訪到而不會被序列化之串流也判為失敗: 走訪之範圍須與序列化實際取用者相同(包裝物件取原始值,其上另加之屬性不輸出).加上[登記時即失敗]前,先列出走訪得到而序列化不到之位置.
+- 另一執行環境之原生Promise不符`instanceof Promise`,而`Promise.prototype.then.call(v)`對各執行環境之原生Promise皆成立,對自訂thenable拋錯,故以是否拋錯判定,不呼叫自訂thenable之`then`(呼叫即可能啟動其工作).
+- 走訪以堆疊進行者,走訪之次序與資料相反;要回報[資料中最前者]之錯誤,取最後得到者.
+- 登記時失敗不可在走訪中途即收尾,否則其後之來源沒有登記而不會被銷毀.
+- 斷言失敗之錯誤物件帶有BigInt(如`actual`,`value`)時,mocha平行模式無法把它傳回主行程,只顯示`Do not know how to serialize a BigInt`而看不到原本之失敗;改以`--no-parallel`重跑該檔.
+
+## 十三、測試本身之偶發失敗(2026-12-31實測,Node 26.15.1)
+
+- 測試於短時間內建立數千個jsonparse解析器(各配置64KB緩衝)時,Node會偶發自行中止: `abort: Lazy deopt after a fast API call with return value is unsupported`,堆疊在`Buffer.copy`之內.以mocha直接執行123次未發生,於變異工具之執行環境內9次有5次.窮舉類之案把組數控制在約1,000組以內;減量後28次皆未發生.
+- 平行模式之工作者中止時沒有測試摘要;變異工具會把它記為[被殺],故首輪結果有crash-only者須逐項重跑,其中3項實為存活.
+- 等待輸出開始讀取時,只等一次`setTimeout(0)`不夠(讀取由`setImmediate`與`nextTick`接續),負載高時斷言會早於讀取.改為等待條件成立(例如`while (out.promises.size !== 1) await tick()`),不成立者由mocha之時限判為失敗.
+- 變異結果中,被殺之原因與變異無關者(看`items.jsonl`之`firstFail`)即為測試之偶發失敗,要修的是測試.

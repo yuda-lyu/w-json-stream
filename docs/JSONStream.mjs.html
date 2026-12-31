@@ -29,7 +29,7 @@
 <nav >
     
     
-    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#WJsonStream">WJsonStream</a></li><li><a href="global.html#createParseStream">createParseStream</a></li><li><a href="global.html#createStringifyStream">createStringifyStream</a></li><li><a href="global.html#destroyStream">destroyStream</a></li><li><a href="global.html#parse">parse</a></li><li><a href="global.html#parseByStream">parseByStream</a></li><li><a href="global.html#stringify">stringify</a></li><li><a href="global.html#stringifyByStream">stringifyByStream</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#WJsonStream">WJsonStream</a></li><li><a href="global.html#createParseStream">createParseStream</a></li><li><a href="global.html#createStringifyStream">createStringifyStream</a></li><li><a href="global.html#destroyStream">destroyStream</a></li><li><a href="global.html#onNativePromise">onNativePromise</a></li><li><a href="global.html#parse">parse</a></li><li><a href="global.html#parseByStream">parseByStream</a></li><li><a href="global.html#stringify">stringify</a></li><li><a href="global.html#stringifyByStream">stringifyByStream</a></li></ul>
     
 </nav>
 
@@ -49,7 +49,10 @@
 import Parser from 'jsonparse'
 import { Buffer } from 'buffer'
 import setOwnKey from 'wsemi/src/setOwnKey.mjs'
+import isu8arr from 'wsemi/src/isu8arr.mjs'
+import isThenable from 'wsemi/src/isThenable.mjs'
 import through from './through.mjs' //統一使用stream, 並改寫為es6, 避免重複減少打包體積
+import onNativePromise from './onNativePromise.mjs'
 
 
 // let bufferFrom = Buffer.from &amp;&amp; Buffer.from !== Uint8Array.from
@@ -93,7 +96,7 @@ function findTokenEnd(buf, nth, st, nSkip) {
  * 建立JSON解析stream, 修改自JSONStream, 相對原版之修改(皆為對無效輸入由放行改為報錯, 或供parseByStream取單一根值):
  * (1)輸入結束時若JSON尚未完整(字串/陣列/物件未閉合, 字面值或數字不完整)則發error, 原版只發data與end而無error;
  * (2)嚴格化jsonparse放行之無效JSON: 尾隨逗號(如[1,]、{"a":1,})、值缺漏(如{"a":})、不合JSON文法之數字(如1.、-.5);
- * (3)字串片段(stream.write(string))各自轉為UTF-8位元組, 結尾之高代理暫存至下一片段併入, 不切開代理對(Buffer片段由jsonparse處理跨片段之多位元組字元);
+ * (3)字串片段(stream.write(string))各自轉為UTF-8位元組, 結尾之高代理暫存至下一片段併入, 不切開代理對; 位元組片段可於任意位元組切開; 字串與位元組以外之片段發error;
  * (4)第3參數onRoot: 每完成一個根值(含0、false、空字串、null等假值)即以該值呼叫, 供取得整個根值而不依賴data(null無法以data送出);
  * (5)物件成員一律為自有屬性: 各種寫法之鍵與JSON.parse之結果相同;
  * (6)第4參數withKey: 送出{ key, value }, 使null亦能送出(物件模式串流以null代表結束, 不能直接送出null), 此時不套用map;
@@ -109,7 +112,7 @@ function findTokenEnd(buf, nth, st, nSkip) {
 function parse(path, map, onRoot, withKey) {
     let header
     let footer
-    let failed = false //是否已發出error, 之後不再發第二個, 亦不做結尾檢查
+    let failure = null //已發出之error, 之後不再發第二個, 亦不做結尾檢查
     let flushing = false //是否正於結尾補空白以結算頂層數字
 
     function check(x, y) {
@@ -117,13 +120,30 @@ function parse(path, map, onRoot, withKey) {
             return y === x
         }
         else if (x &amp;&amp; typeof x.exec === 'function') {
-            return x.exec(y)
+            if (!x.global &amp;&amp; !x.sticky) {
+                return x.exec(y)
+            }
+            //帶g或y之正則自其lastIndex起比對並改寫之: 一律自0起, 並還原使用端之值
+            let n = x.lastIndex
+            x.lastIndex = 0
+            try {
+                return x.exec(y)
+            }
+            finally {
+                x.lastIndex = n
+            }
         }
         else if (typeof x === 'boolean' || typeof x === 'object') {
             return x
         }
         else if (typeof x === 'function') {
-            return x(y)
+            let r = x(y)
+            if (isThenable(r)) { //Promise恆為真值, 視為結果則全部選中
+                onNativePromise(r)
+                stop(new Error('invalid filter: a function must not return a Promise'))
+                return false
+            }
+            return r
         }
         return false
     }
@@ -132,30 +152,52 @@ function parse(path, map, onRoot, withKey) {
     let parser = new Parser()
 
     //feed, 將片段交給parser, 並記錄報錯時計算位置所需者: 該片段之前之位元組數, 開始處理該片段前之詞法狀態, 該片段內已完成之token數
+    //多位元組字元被切在片段之間時, jsonparse只能接合兩段(其後之片段須一次給足該字元所餘之位元組), 不足者複製於held, 併入下一片段
     let feeding = null
+    let held = null
     let nByte = 0
     let nToken = 0
     function feed(buf) {
+        if (held) {
+            buf = Buffer.concat([held, buf])
+            held = null
+        }
+        if (buf.length &lt; parser.bytes_remaining) {
+            held = Buffer.from(buf)
+            return
+        }
         feeding = { buf, nSkip: parser.bytes_remaining, st: { tState: parser.tState, string: parser.string } }
         nToken = 0
         parser.write(buf)
         nByte += buf.length
     }
 
-    //fail, 發出error(只發一次), 並停止處理其後之輸入
-    function fail(msg) {
-        if (failed) return
-        failed = true
+    //stop, 發出error(只發一次, 銷毀後不發), 並停止處理其後之輸入
+    function stop(err) {
+        if (failure || stream.destroyed) return
+        failure = err
         parser.tState = C.STOP
-        stream.emit('error', new Error('Invalid JSON (' + msg + ')'))
+        stream.emit('error', err)
+    }
+
+    //fail, 輸入無效
+    function fail(msg) {
+        stop(new Error('Invalid JSON (' + msg + ')'))
     }
 
     //carry, 字串片段結尾之高代理(其低代理在下一片段): 各片段獨立轉為UTF-8位元組時被切開之代理對會成為U+FFFD, 故暫存至下一片段併入
     let carry = ''
 
-    //stream
+    //stream, 兩函數皆回傳已發出之error(無則null), 供write與end之回呼
     let stream = through(
         function (chunk) {
+            if (typeof chunk !== 'string') {
+                if (!isu8arr(chunk)) {
+                    fail('Unexpected chunk: must be a string or Uint8Array')
+                    return failure
+                }
+                chunk = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength) //同一記憶體區段
+            }
             if (carry !== '') {
                 if (typeof chunk === 'string') {
                     chunk = carry + chunk
@@ -177,6 +219,7 @@ function parse(path, map, onRoot, withKey) {
                 chunk = Buffer.from(chunk)
             }
             feed(chunk)
+            return failure
         },
         function (data) {
             if (data) {
@@ -190,7 +233,7 @@ function parse(path, map, onRoot, withKey) {
             }
 
             //結尾檢查: 輸入已結束但JSON尚未完整(如截斷之'[1,2,'), jsonparse不會報錯, 故於此補發error
-            if (!failed) {
+            if (!failure) {
                 //補一個空白: 頂層數字須遇到非數字字元才會結算(如'123', 不完整之數字如'-'亦於此報錯); 其餘狀態無影響(完整時略過, 字串內只附加, 未完成之字面值報錯而於onError改報提前結束)
                 flushing = true
                 feed(Buffer.from(' '))
@@ -198,6 +241,9 @@ function parse(path, map, onRoot, withKey) {
                 if (parser.tState !== C.START || parser.stack.length > 0) {
                     fail('Unexpected end of JSON input')
                 }
+            }
+            if (stream.destroyed) { //於error之處理函數內銷毀
+                return failure
             }
 
             if (header) {
@@ -207,6 +253,7 @@ function parse(path, map, onRoot, withKey) {
                 stream.emit('footer', footer)
             }
             stream.queue(null)
+            return failure
         }
     )
 
@@ -349,7 +396,7 @@ function parse(path, map, onRoot, withKey) {
         }
 
         parser._onToken(token, value)
-        if (this.stack.length === 0 &amp;&amp; !failed) {
+        if (this.stack.length === 0 &amp;&amp; !failure) {
             if (onRoot) {
                 //根值完成, stream.root為該根值(含假值), onRoot不依賴stream.queue(null代表結束故無法送出)
                 onRoot(stream.root)
@@ -364,6 +411,9 @@ function parse(path, map, onRoot, withKey) {
             }
             // count = 0
             stream.root = null
+        }
+        if (stream.destroyed) { //於data等處理函數內銷毀: 同一片段之其餘內容不再處理
+            this.tState = C.STOP
         }
     }
 
@@ -502,7 +552,7 @@ export default JSONStream
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 05:08:08 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Thu Dec 31 2026 18:24:27 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

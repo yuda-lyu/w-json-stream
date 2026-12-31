@@ -3,6 +3,11 @@ import { Readable } from 'stream'
 import { StringDecoder } from 'string_decoder'
 import { setImmediate } from 'timers'
 import destroyStream from './destroyStream.mjs'
+import onNativePromise from './onNativePromise.mjs'
+
+
+//失敗之固定訊息: 沒有原因可回報, 或沒有JSON可送出
+let MSG_DATA = 'invalid data: must be serializable to JSON'
 
 
 let extendStatics = function(d, b) {
@@ -107,6 +112,20 @@ function getSourceError(src) {
     }
     return null
 }
+// 尚未由本輸出讀取之來源串流不可讀, 或已有資料被他人讀走(已送出過資料, 同readableDidRead)之原因, 無則回傳null
+function getUnreadError(src) {
+    let err = getSourceError(src)
+    if (err) {
+        return err
+    }
+    if (src._readableState.dataEmitted) {
+        return isFlowing(src) ? getFlowingError() : new Error('Readable Stream was partly read before it was serialized. The data already read have been lost')
+    }
+    return null
+}
+function getFlowingError() {
+    return new Error('Readable Stream is in flowing mode, data may have been lost')
+}
 // 釋放未讀完之來源串流; 流動中者由他人使用故不動. 銷毀至close之間可能才發error, 以noop承接, close後移除
 function releaseSource(src) {
     if (typeof src.destroy !== 'function' || src._readableState.closeEmitted || isEnded(src) || isFlowing(src)) {
@@ -138,9 +157,14 @@ function mayCall(v, k) {
     }
     return false
 }
-// 走訪尚未序列化之資料, 對其中之來源串流呼叫onSource, 並使原生Promise於輪到之前拒絕時不成為未處理之拒絕; seen為已走訪者, 不重複走訪
-// 只看會被序列化之成員: 不觸發存取器, 不進入有toJSON或then之物件(其內部之串流不屬資料); 走訪時拋錯者(如已撤銷之Proxy)略過, 由序列化時報錯
-function eachSource(root, seen, onSource) {
+// 是否為包裝物件(同一執行環境), 序列化時取其原始值
+function isWrapper(v) {
+    return v instanceof Number || v instanceof String || v instanceof Boolean || (typeof BigInt === 'function' && v instanceof BigInt)
+}
+// 走訪尚未序列化之資料, 對其中之來源串流呼叫onSource, 對原生Promise呼叫onPromise, 並使後者於輪到之前拒絕時不成為未處理之拒絕; seen為已走訪者, 不重複走訪
+// 只看會被序列化之成員: 不觸發存取器, 不進入包裝物件與有toJSON或then之物件(其內部之串流不屬資料); 走訪時拋錯者(如已撤銷之Proxy)略過, 由序列化時報錯
+// 走訪之先後與資料內之次序相反(由堆疊頂端取出)
+function eachSource(root, seen, onSource, onPromise) {
     if (root === null || typeof root !== 'object' || seen.has(root)) {
         return
     }
@@ -149,14 +173,16 @@ function eachSource(root, seen, onSource) {
     while (todo.length > 0) {
         let v = todo.pop()
         try {
-            if (mayCall(v, 'toJSON')) {
+            if (mayCall(v, 'toJSON') || isWrapper(v)) {
                 continue
             }
-            if (v instanceof Promise) {
-                Promise.prototype.then.call(v, noop, noop)
+            if (v instanceof Promise || mayCall(v, 'then')) {
+                if (onNativePromise(v)) {
+                    onPromise(v)
+                }
                 continue
             }
-            if (mayCall(v, 'then') || ArrayBuffer.isView(v)) {
+            if (ArrayBuffer.isView(v)) {
                 continue
             }
             if ('pipe' in v && isReadableStream(v) && v._readableState) { // 無_readableState之舊式串流不能讀取, 由序列化時報錯
@@ -177,20 +203,34 @@ function eachSource(root, seen, onSource) {
         catch (err) {}
     }
 }
+// 釋放value內之來源串流, 其內之Promise則於其解析出值後釋放: 供輸出未完成即結束時, 處理尚未取用之值
+function releaseValue(value, seen) {
+    eachSource(value, seen, releaseSource, function (p) {
+        releasePromise(p, seen)
+    })
+}
+function releasePromise(p, seen) {
+    onNativePromise(p, function (value) {
+        releaseValue(value, seen)
+    })
+}
 let JsonStreamStringify = /** @class */ (function (_super) {
     __extends(JsonStreamStringify, _super)
-    function JsonStreamStringify(value, replacer, spaces, cycle) {
+    // needRoot為是否於根值(含Promise解析出者)沒有JSON可送出(undefined、函數、Symbol)時失敗, 預設false為無輸出而正常結束
+    function JsonStreamStringify(value, replacer, spaces, cycle, needRoot) {
         if (cycle === undefined) {
             cycle = false
         }
         let _this = _super.call(this) || this
         _this.cycle = cycle
+        _this.needRoot = needRoot === true
         _this.stack = []
         _this.depth = 0
         _this.pushCalled = false
         _this.end = false
         _this.stopped = false // 是否已收尾(成功、失敗或被銷毀), 之後不再取用資料與送出
         _this.sources = new Map() // 已登記之來源串流及其error監聽器
+        _this.promises = new Set() // 尚未輪到之原生Promise, 未完成即結束時據以釋放其解析出之來源串流
         _this.seen = new WeakSet() // 已走訪而登記過其內來源串流之物件
         _this.cancelWait = null // 解除目前對來源串流之等待
         _this.isReading = false
@@ -214,9 +254,9 @@ let JsonStreamStringify = /** @class */ (function (_super) {
             _this.addToStack(value)
         }
         catch (err) {
-            // 根值即失敗(如toJSON拋錯)者同步拋出, 先釋放已登記之來源串流
+            // 根值即失敗(如toJSON拋錯)者同步拋出, 先釋放已登記之來源串流; 以假值拋錯者同fail
             _this.destroy()
-            throw err
+            throw err || new Error(MSG_DATA)
         }
         return _this
     }
@@ -231,12 +271,25 @@ let JsonStreamStringify = /** @class */ (function (_super) {
         }
         return _super.prototype.emit.apply(this, arguments)
     }
-    // 登記資料內之來源串流: 任一者出錯(含尚未輪到者)即整體失敗
+    // 登記value內之來源串流: 任一者出錯(含尚未輪到者, 登記時已不可讀或已被讀走一部分者)即整體失敗; 回傳是否可繼續(未收尾)
     JsonStreamStringify.prototype.watchSources = function (value) {
         let _this = this
+        if (this.stopped) {
+            return false // 取得value時(存取器、replacer、toJSON內)輸出已被銷毀
+        }
+        let err = null
         eachSource(value, this.seen, function (src) {
             _this.watchSource(src)
+            if (src !== value) { // value本身為來源者即將讀取, 由addToStack檢查(根值須同步拋錯)
+                err = getUnreadError(src) || err // 走訪次序與資料相反, 故最後得者為資料中之最前者
+            }
+        }, function (p) {
+            _this.promises.add(p)
         })
+        if (err) { // 走訪完才失敗, 使其他來源皆已登記而一併釋放
+            this.fail(err)
+        }
+        return !this.stopped
     }
     JsonStreamStringify.prototype.watchSource = function (src) {
         let _this = this
@@ -254,11 +307,12 @@ let JsonStreamStringify = /** @class */ (function (_super) {
         if (this.stopped) {
             return
         }
-        this.destroy(err || new Error('invalid data: must be serializable to JSON'))
+        this.destroy(err || new Error(MSG_DATA))
     }
     // 收尾: 移除於來源串流所加之監聽器, 未讀完而結束者一併釋放來源串流, 並放開資料
     JsonStreamStringify.prototype.release = function () {
         let done = this.end
+        let seen = this.seen
         this.stopped = true
         if (this.cancelWait) {
             this.cancelWait()
@@ -270,6 +324,12 @@ let JsonStreamStringify = /** @class */ (function (_super) {
             }
         })
         this.sources.clear()
+        if (!done) {
+            this.promises.forEach(function (p) {
+                releasePromise(p, seen)
+            })
+        }
+        this.promises.clear()
         this.stack = []
     }
     // tslint:disable-next-line:function-name
@@ -317,15 +377,15 @@ let JsonStreamStringify = /** @class */ (function (_super) {
         return value
     }
     JsonStreamStringify.prototype.addToStack = function (value, key, index, parent) {
-        if (this.stopped) {
-            return undefined // 取值時(存取器)輸出已被銷毀
+        if (!this.watchSources(value)) {
+            return undefined
         }
-        this.watchSources(value)
         let realValue = value
         if (this.replacerFunction) {
             realValue = this.replacerFunction(key || index, realValue, this)
-            if (this.stopped) return undefined // replacer內銷毀輸出
-            this.watchSources(realValue)
+            if (!this.watchSources(realValue)) {
+                return undefined
+            }
         }
         let t = typeof realValue // 同JSON.stringify, 只有物件、函數與BigInt(含0n)取toJSON, 且只讀一次
         if ((t === 'object' && realValue !== null) || t === 'function' || t === 'bigint') {
@@ -333,10 +393,9 @@ let JsonStreamStringify = /** @class */ (function (_super) {
             if (toJSON instanceof Function) {
                 // toJSON接收鍵名: 物件成員為該成員之鍵, 陣列元素為索引字串, 根值為空字串
                 realValue = toJSON.call(realValue, key !== undefined ? key : (index !== undefined ? String(index) : ''))
-                if (this.stopped) {
-                    return undefined // toJSON內銷毀輸出
+                if (!this.watchSources(realValue)) {
+                    return undefined
                 }
-                this.watchSources(realValue)
             }
         }
         // 同JSON.stringify, Number/String/Boolean包裝物件取其原始值(原版會視為物件而輸出{}或{"0":"a"})
@@ -359,6 +418,9 @@ let JsonStreamStringify = /** @class */ (function (_super) {
             if (!this.replacerArray.includes(key)) {
                 realValue = undefined
             }
+        }
+        if (realValue === undefined && this.needRoot && this.stack.length === 0) {
+            throw new Error(MSG_DATA)
         }
         let type = getType(realValue)
         if (((parent && parent.type === Types.Array) ? true : realValue !== undefined) && type !== Types.Promise) {
@@ -402,6 +464,9 @@ let JsonStreamStringify = /** @class */ (function (_super) {
         if (open) {
             this._push(open)
         }
+        if (this.stopped) {
+            return undefined // 上列任一次送出時(data處理函數內)輸出已被銷毀: 不再取用資料, 不再放回堆疊
+        }
         let obj = {
             key: key,
             index: index,
@@ -424,12 +489,9 @@ let JsonStreamStringify = /** @class */ (function (_super) {
         }
         else if (type === Types.ReadableString || type === Types.ReadableObject) {
             this.depth += 1
-            let err = getSourceError(realValue)
+            let err = getUnreadError(realValue) || (isFlowing(realValue) ? getFlowingError() : null)
             if (err) {
                 throw err
-            }
-            if (isFlowing(realValue)) {
-                throw new Error('Readable Stream is in flowing mode, data may have been lost')
             }
             this.watchSource(realValue)
             obj.readCount = 0
@@ -568,9 +630,11 @@ let JsonStreamStringify = /** @class */ (function (_super) {
     }
     JsonStreamStringify.prototype.processPromise = function (current) {
         let _this = this
+        this.promises['delete'](current.value)
         // 以Promise.resolve等待, thenable之then不須回傳Promise, 解析為另一thenable者亦等待之
         return Promise.resolve(current.value).then(function (value) {
             if (_this.stopped) {
+                releaseValue(value, _this.seen) // 等待期間輸出已結束
                 return
             }
             _this.removeFromStack(current)

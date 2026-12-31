@@ -19,11 +19,11 @@
 | R9 | 解析端之鍵,過濾設定,選項,輸入檢查與錯誤訊息 | `test/unit-parse-input.test.mjs` |
 | R10 | `src`之匯入範圍(只裝正式相依,瀏覽器皆可用)與移植串流之陣列來源 | `test/unit-src-imports.test.mjs` |
 
-破壞性變更紀錄: 見`README.md`之〈Breaking changes〉(晚於1.0.112者8項,1.0.95起者7項)與〈Differences from JSON.parse and JSON.stringify〉(刻意保留之差異).
+破壞性變更紀錄: 見`README.md`之〈Breaking changes〉(晚於1.0.113者9項,晚於1.0.112者8項,1.0.95起者7項)與〈Differences from JSON.parse and JSON.stringify〉(刻意保留之差異).
 
 ## R1 分塊與字元邊界
 
-**規則**: 任何把字串切塊再轉為UTF-8位元組之處,塊邊界不得落在UTF-16代理對中間(切開之半個代理對於`Buffer.from`時成為U+FFFD,字元損壞而仍成功回傳).僅以UTF-16碼元運算判定(高代理`0xD800-0xDBFF`後接低代理`0xDC00-0xDFFF`),不依賴`TextEncoder`/`TextDecoder`,故Node與瀏覽器(含web worker)行為相同.Buffer片段(位元組)之跨片段多位元組字元由jsonparse之`temp_buffs`處理,不在此規則內.
+**規則**: 任何把字串切塊再轉為UTF-8位元組之處,塊邊界不得落在UTF-16代理對中間(切開之半個代理對於`Buffer.from`時成為U+FFFD,字元損壞而仍成功回傳).僅以UTF-16碼元運算判定(高代理`0xD800-0xDBFF`後接低代理`0xDC00-0xDFFF`),不依賴`TextEncoder`/`TextDecoder`,故Node與瀏覽器(含web worker)行為相同.位元組片段可於任意位元組切開: jsonparse之`temp_buffs`只接合兩段(首段由其自存,其後之片段須一次給足該字元所餘之位元組),故不足`parser.bytes_remaining`者於`JSONStream.mjs`之`feed`複製於`held`,併入下一片段再交出.首段不自行留置,無效位元組與字串外之錯誤因而維持原時點與原位置.
 
 **盤點指令**:
 - `git grep -n "\.slice(" -- src/intoStream.mjs`
@@ -34,13 +34,14 @@
 | 站點 | 判準 |
 |---|---|
 | `intoStream.mjs`字串分支之`input.slice(0, n)` | 已套: 塊尾為高代理且下一碼為低代理則少取一碼(`size`為1時多取一碼) |
-| `intoStream.mjs`同分支遇Buffer輸入之位元組切分 | 刻意不套: jsonparse處理跨片段多位元組字元(測試R1-9逐位元組切分驗證) |
+| `intoStream.mjs`同分支遇Buffer輸入之位元組切分 | 刻意不套: 由寫入端`feed`接合(R1-9、R1-11) |
+| `JSONStream.mjs`之`feed`收到不足以補完字元之位元組片段 | 已套: 複製於`held`(使用端可於`write`後重用其緩衝區,R1-12),併入下一片段;輸入於字元中間結束者為提前結束 |
 | `intoStream.object`、迭代器/非同步迭代器/Promise分支 | 刻意不套: 片段由呼叫端提供,物件模式不分塊 |
 | `JSONStream.mjs`之`parse`寫入端收到字串片段(`stream.write(string)`) | 已套: 結尾高代理暫存於`carry`併入下一片段;下一片段為Buffer時單獨寫出(轉U+FFFD);結束時仍暫存者單獨寫出 |
 | `WJsonStream.mjs`之`parseByStream` | 經`intoStream`已套;含孤立代理者改走JSON.parse(R6) |
 | `JsonStreamStringify.mjs`之`processReadableString`(stringify之Readable字串模式值,每塊為Buffer) | 已套: 以`StringDecoder`解碼(多位元組字元被切在兩塊之間時暫存前半,結尾殘留不完整位元組轉U+FFFD);原版各塊獨立`toString()`(外審發現,測試R2-13) |
 
-**測試對應**: `unit-parse-chunk-boundary.test.mjs` R1-1(20000個補充平面字元等9種長度)、R1-2(跨第1個分塊邊界之61個位移)、R1-3(跨多個分塊之密集字元)、R1-4(隨機長字串含孤立代理,與JSON.parse對拍)、R1-5(對拍自驗: 重現舊缺陷之突變須被語料抓到)、R1-6與R1-7(`intoStream`每塊為合法UTF-8與小size案)、R1-8(createParseStream字串片段任意切點)、R1-9(Buffer片段任意位元組切點;完整JSON後多一個孤立高代理須報錯)、R1-10(代理對之碼元邊界: D800/DC00、DBFF/DFFF、D7FF、E000,逐碼元片段)、R2-13(stringify之Readable值)。`intoStream`與`JSONStream`以位元遮罩`(c & 0xFC00) === 0xD800`(高代理)與`=== 0xDC00`(低代理)判斷,邊界由R1-7之表與R1-10逐碼元驗證。
+**測試對應**: `unit-parse-chunk-boundary.test.mjs` R1-1(20000個補充平面字元等9種長度)、R1-2(跨第1個分塊邊界之61個位移)、R1-3(跨多個分塊之密集字元)、R1-4(隨機長字串含孤立代理,與JSON.parse對拍)、R1-5(對拍自驗: 重現舊缺陷之突變須被語料抓到)、R1-6與R1-7(`intoStream`每塊為合法UTF-8與小size案)、R1-8(createParseStream字串片段任意切點)、R1-9(Buffer片段任意位元組切點;完整JSON後多一個孤立高代理須報錯)、R1-10(代理對之碼元邊界: D800/DC00、DBFF/DFFF、D7FF、E000,逐碼元片段)、R1-11(2、3、4位元組字元之全部切法窮舉,含有效、無效與提前結束者,事件與錯誤位置同整段寫入)、R1-12(使用端於`write`後改寫其緩衝區)、R2-13(stringify之Readable值)。`intoStream`與`JSONStream`以位元遮罩`(c & 0xFC00) === 0xD800`(高代理)與`=== 0xDC00`(低代理)判斷,邊界由R1-7之表與R1-10逐碼元驗證。
 
 **已知限制**: 孤立代理無法以UTF-8表示,串流路徑(`createParseStream`)會轉為U+FFFD;`parseByStream`以R6退回JSON.parse而保留。
 
@@ -49,12 +50,12 @@
 **規則**: 在`JSON.stringify`有定義之輸入上,`stringifyByStream`(含`stringify`)與`createStringifyStream`之輸出須與`JSON.stringify`逐位相同: 頂層原始值經`o2j`(不手拼字串)、字串跳脫取`JSON.stringify`之結果(含孤立代理跳脫為小寫十六進位、不多跳脫U+007F至U+009F與U+2028等)、`NaN`與`±Infinity`為`null`、物件成員之`undefined`/函數/Symbol略過、陣列內為`null`、空字串鍵須輸出、`toJSON(key)`接收鍵名(成員為鍵、陣列元素為索引字串、根為空字串)、`Number`/`String`/`Boolean`包裝物件取原始值。
 
 **刻意與JSON.stringify不同(逐條)**:
-1. `JSON.stringify`得`undefined`之頂層值(`undefined`、Symbol、沒有`toJSON`之函數),`stringify`與`stringifyByStream`回傳`''`(既有約定,既有測試釘住);帶`toJSON`之頂層函數同`JSON.stringify`,序列化其結果。
-2. 值為Promise/thenable(含`toJSON`回傳者)時等待其結果,值為Readable stream時讀取其內容(串流特性,測試R2-10、R2-14;`JSON.stringify`對Promise輸出`{}`)。
+1. `JSON.stringify`得`undefined`之頂層值(`undefined`、Symbol、沒有`toJSON`之函數),`stringify`與`stringifyByStream`回傳`''`(既有約定,既有測試釘住);`stringifyByStream`之根值為Promise而得此等值者亦同;帶`toJSON`之頂層函數同`JSON.stringify`,序列化其結果。
+2. 值為Promise/thenable(含`toJSON`回傳者,根值為函數或BigInt而其`toJSON`回傳者亦同,R2-25;`stringify`為同步而不等待)時等待其結果,值為Readable stream時讀取其內容(串流特性,測試R2-10、R2-14;`JSON.stringify`對Promise輸出`{}`)。
 3. 無遞迴深度限制(以堆疊迭代)。
-4. 序列化失敗(循環參照、BigInt、`toJSON`或存取器拋錯)時`stringify`與`stringifyByStream`皆reject(不同步拋),對同一輸入同為成功或同為失敗(R2-17);`stringify`之訊息固定而原因附於`cause`,`stringifyByStream`以原因本身reject。
+4. 序列化失敗(循環參照、BigInt、`toJSON`或存取器拋錯)時`stringify`與`stringifyByStream`皆reject(不同步拋),對同一輸入同為成功或同為失敗(R2-17);`stringify`之訊息固定而原因附於`cause`,`stringifyByStream`不論根值或內層皆以原因本身reject,以假值(`undefined`、`null`、`0`、`''`等)拋錯或拒絕者為固定訊息(R2-26)。
 5. 跨realm(如iframe)之包裝物件與`toJSON`函數因`instanceof`不成立而不辨識。
-6. `createStringifyStream`之輸入範圍同`stringify`;`JSON.stringify`得`undefined`者無JSON可送出,同步拋`invalid data: must be serializable to JSON`(R2-15、R2-16)。
+6. `createStringifyStream`之輸入範圍同`stringify`;`JSON.stringify`得`undefined`者無JSON可送出,以`invalid data: must be serializable to JSON`失敗: 呼叫當下即知者同步拋出(R2-15、R2-16),根值為Promise而得此等值者發`error`再`close`而無`end`(R2-24)。
 
 **盤點指令**:
 - `git grep -n "key !== undefined\|toJSON\|instanceof Number\|JSON.stringify" -- src/JsonStreamStringify.mjs`
@@ -75,9 +76,9 @@
 | `processPrimitive`之非有限數與BigInt | 不改: 原已正確(`null`/拋錯) |
 | `processReadableString`之`escapeString` | 隨`escapeString`改,串流特性保留(R2-10) |
 
-`WJsonStream.mjs`: `stringifyByStream`之原始值路徑(`data === null || typeof data !== 'object'`)走`o2j`;物件路徑以`new JsonStreamStringify`;建構同步拋錯轉reject;一律回傳Promise。
+`WJsonStream.mjs`: `stringifyByStream`之函數與BigInt先取其`toJSON`(只讀一次),有則以只含該`toJSON`之物件走串流;BigInt一律走串流(失敗訊息同內層);其餘原始值與沒有`toJSON`之函數走`o2j`;物件以`new JsonStreamStringify`;建構同步拋錯轉reject;一律回傳Promise。`createStringifyStream`以建構函數之第5參數(`needRoot`)使沒有JSON可送出之根值失敗。
 
-**測試對應**: `unit-stringify-parity.test.mjs` R2-1(頂層原始值表)、R2-2(空字串鍵)、R2-3(toJSON鍵名)、R2-4(包裝物件與略過規則)、R2-5(跳脫)、R2-6(刻意差異與reject)、R2-7(stringify)、R2-8(隨機10000例,三個函數對拍)、R2-9(語料鑑別力: 六種植入差異皆被抓到)、R2-10(串流特性保留)、R2-11(原始值不起串流,於同一微任務序內完成)、R2-12(共享參照與真循環)、R2-13(Readable各塊切開多位元組字元)、R2-14(`toJSON`回傳Promise);`unit-stringify-input.test.mjs` R2-15(輸入範圍)、R2-16(無JSON可送出者)、R2-17(兩函數同成敗)、R2-18(`toJSON`只讀一次)、R2-19(原始值原型之`toJSON`,有無定義各以子行程跑)、R2-20(thenable)、R2-21(尚未輪到即已拒絕之Promise)、R2-22(走訪次數)、R2-23(直接使用`JsonStreamStringify`時`$ref`與`path`之次序)。隨機語料含共享參照(同一物件出現多處,非循環)與`toJSON`回傳Symbol/undefined。
+**測試對應**: `unit-stringify-parity.test.mjs` R2-1(頂層原始值表)、R2-2(空字串鍵)、R2-3(toJSON鍵名)、R2-4(包裝物件與略過規則)、R2-5(跳脫)、R2-6(刻意差異與reject)、R2-7(stringify)、R2-8(隨機10000例,三個函數對拍)、R2-9(語料鑑別力: 六種植入差異皆被抓到)、R2-10(串流特性保留)、R2-11(原始值不起串流,於同一微任務序內完成)、R2-12(共享參照與真循環)、R2-13(Readable各塊切開多位元組字元)、R2-14(`toJSON`回傳Promise);`unit-stringify-input.test.mjs` R2-15(輸入範圍)、R2-16(無JSON可送出者)、R2-17(兩函數同成敗)、R2-18(`toJSON`只讀一次)、R2-19(原始值原型之`toJSON`,有無定義各以子行程跑)、R2-20(thenable)、R2-21(尚未輪到即已拒絕之Promise)、R2-22(走訪次數)、R2-23(直接使用`JsonStreamStringify`時`$ref`與`path`之次序)、R2-24(根值為Promise而沒有JSON可送出)、R2-25(根值為函數或BigInt而`toJSON`回傳Promise)、R2-26(根值失敗之原因)。隨機語料含共享參照(同一物件出現多處,非循環)與`toJSON`回傳Symbol/undefined。
 
 ## R3 截斷與無效輸入之失敗通道
 
@@ -118,7 +119,7 @@
 
 ## R4 使用wsemi之j2o與o2j
 
-**規則**: `parse`以`j2o(str, { returnWithStateAndMsg: true })`取得成敗(不以預設模式之回傳值判斷,因失敗之`{}`與合法`{}`無從分辨);`stringify`以`o2j(data, false, { returnWithStateAndMsg: true, funLog })`(失敗以固定訊息reject,`funLog`所得之原因附於`cause`),`stringifyByStream`之原始值路徑直接用`stringify`。不自寫等價之try/catch。
+**規則**: `parse`以`j2o(str, { returnWithStateAndMsg: true })`取得成敗(不以預設模式之回傳值判斷,因失敗之`{}`與合法`{}`無從分辨);`stringify`以`o2j(data, false, { returnWithStateAndMsg: true, funLog })`(失敗以固定訊息reject,`funLog`所得之原因附於`cause`),`stringifyByStream`之原始值路徑(BigInt除外)直接用`stringify`。不自寫等價之try/catch。
 
 **打包體積(2026-12-06實測,以`toolg/gDistRollup.mjs`同設定建至暫存夾)**: UMD `w-json-stream.umd.js` 85,169→134,879位元組(+49,710,+58.4%);worker `w-json-stream.wk.umd.js` 180,126→312,754位元組(+132,628,+73.6%)。兩函數各自單獨使用即帶入同一條wsemi診斷模組鏈(`_diagIfAsked`→`getDiag`等),增量不可加;兩者皆不用且保留其餘修正時為80,964與168,982位元組。此為使用j2o/o2j之代價,已回報主控;若改回自寫try/catch只需換`parse`與`stringify`兩處。
 
@@ -132,8 +133,8 @@
 |---|---|---|
 | `intoStream.mjs` | 改為ES module;`from2`改本地檔 | 字串分塊不切開代理對(R1) |
 | `from2.mjs` | `readable-stream`改`stream` | `inherits`改取自`util`,`process`改為匯入,陣列來源以索引取出(R10) |
-| `JSONStream.mjs` | 只保留`parse`,依賴本地`through` | 結尾檢查、嚴格化三處、`onRoot`、字串片段`carry`(R1、R3);自有屬性寫入、`withKey`、空字串鍵、錯誤訊息(R9) |
-| `through.mjs` | 改寫為ES6 | 暫停期間之緩衝以索引取出(R9-11) |
+| `JSONStream.mjs` | 只保留`parse`,依賴本地`through` | 結尾檢查、嚴格化三處、`onRoot`、字串片段`carry`(R1、R3);自有屬性寫入、`withKey`、空字串鍵、錯誤訊息、片段型別、正則與過濾函數、銷毀後停止(R9);位元組片段`held`(R1) |
+| `through.mjs` | 改寫為ES6 | 暫停期間之緩衝以索引取出(R9-11);`write`、`end`之回呼,`end(undefined)`,`destroyed`屬性與銷毀後停止(R9) |
 | `JsonStreamStringify.mjs` | 改為本地`stream`/`timers`匯入 | 跳脫、`toJSON`鍵名、包裝物件、鍵名條件(R2);Readable字串模式以`StringDecoder`解碼(R1);走訪方式、`toJSON`只讀一次、thenable(R2);失敗出口與來源收尾(R8) |
 
 **不改之站點與理由(2026-12-05盤查之D類,記為JS4至JS7)**:
@@ -170,25 +171,26 @@
 - 對拍之種子固定(R2-8、R2-9用20261206,R1-4用7,R3-7用31,R3-8用32),語料須自證鑑別力: R1-5、R2-9、R3-9各以植入之差異驗證同一語料抓得到。
 - 修前紅: 以只複製檔案之鏡像根(修前`src/`加新測試),`npx mocha --no-parallel`逐檔跑;載入失敗與斷言失敗分列。
 - 全套指令: `npm test`(`mocha --parallel "test/*.test.mjs" --timeout 180000`);無e2e、無外部連線;瀏覽器端以建置出之UMD於Playwright自帶之headless shell實測(一次性,未入測試)。
-- 改動範圍 → 測試檔: `intoStream.mjs`→R1;`from2.mjs`→R1、R10;`JsonStreamStringify.mjs`/`destroyStream.mjs`→R2、R8;`JSONStream.mjs`/`through.mjs`→R1、R3、R9;`WJsonStream.mjs`→全部。皆為非瀏覽器測試,一律全跑。
+- 改動範圍 → 測試檔: `intoStream.mjs`→R1;`from2.mjs`→R1、R10;`JsonStreamStringify.mjs`/`destroyStream.mjs`→R2、R8;`onNativePromise.mjs`→R8、R9;`JSONStream.mjs`/`through.mjs`→R1、R3、R9;`WJsonStream.mjs`→全部。皆為非瀏覽器測試,一律全跑。
 
 ## R8 序列化之失敗出口與來源串流之收尾
 
 **規則**(`JsonStreamStringify.mjs`,`stringifyByStream`與`createStringifyStream`共用):
-1. 任何失敗一律經`fail`: `error`恰發一次,其後不送資料,不發`end`而發`close`;以假值拋錯或拒絕者改以固定訊息之Error回報.根值即失敗者於建構時同步拋出(`stringifyByStream`轉為reject).
-2. 來源串流於加入時與每次等待前以`getSourceError`判斷: 已出錯者以其原因失敗;已結束,已銷毀(或已關閉)而未結束者以固定訊息失敗;流動中(他人正在讀)者失敗而不改變其狀態.不得在不會再有事件之來源上等待.
-3. 資料內之來源於走到其所在物件時即登記`error`監聽(不待輪到),任一出錯即整體失敗;由存取器,`toJSON`或`replacer`取得者亦同(R8-14,R8-19).登記之走訪不觸發存取器,不進入有`toJSON`或`then`之物件.
-4. 成功,失敗,銷毀三種結束皆經`release`: 移除本套件所加之全部監聽器;未讀完而結束者銷毀來源(流動中者除外),來源自己之`destroy`拋錯不影響原因與其他來源.
-5. 輸出銷毀後不再取用資料(`toJSON`,存取器不再被呼叫),不再發`data`,`end`,`readable`,`error`;資料內其後才拒絕之Promise不成為未處理之拒絕.
+1. 任何失敗一律經`fail`: `error`恰發一次,其後不送資料,不發`end`而發`close`;以假值拋錯或拒絕者改以固定訊息之Error回報.根值於呼叫當下即知失敗者(含根值即為不可讀之來源)於建構時同步拋出(`stringifyByStream`轉為reject),內層者一律發事件.
+2. 來源串流於加入時與每次等待前以`getSourceError`判斷: 已出錯者以其原因失敗;已結束,已銷毀(或已關閉)而未結束者以固定訊息失敗;流動中(他人正在讀)者失敗而不改變其狀態.尚未由本輸出讀取者另以`getUnreadError`判斷: 已有資料被他人讀走者(Node之`readableDidRead`,取自`_readableState.dataEmitted`)以固定訊息失敗(R8-21).不得在不會再有事件之來源上等待.
+3. 資料內之來源於走到其所在物件時即登記`error`監聽並檢查(不待輪到),登記時已不可讀,已被讀走一部分或其後出錯者即整體失敗,不等前面之成員完成(R8-22);多個者以資料中之最前者為原因;由存取器,`toJSON`或`replacer`取得者亦同(R8-14,R8-19).流動中而尚未送出資料者於輪到時判斷.登記之走訪不觸發存取器,不進入包裝物件與有`toJSON`或`then`之物件(其內之串流不會被序列化),亦不逐一走訪型別陣列之元素(R8-26).
+4. 成功,失敗,銷毀三種結束皆經`release`: 移除本套件所加之全部監聽器;未讀完而結束者銷毀來源(流動中者除外),來源自己之`destroy`拋錯不影響原因與其他來源.資料內尚未取用之原生Promise與等待中之Promise,其後才解析出之來源一併銷毀(`releasePromise`,R8-25);尚未輪到之自訂thenable不呼叫其`then`.
+5. 輸出銷毀後不再取用資料(`toJSON`,存取器不再被呼叫),不再發`data`,`end`,`readable`,`error`;於任一`data`處理函數內銷毀者,`addToStack`於送出後重查`stopped`,堆疊不留資料(R8-24).資料內其後才拒絕之Promise不成為未處理之拒絕: 原生Promise以`onNativePromise`判定(`Promise.prototype.then.call`不拋錯者,含另一執行環境者,R8-23),不以`instanceof`判定.
 6. 瀏覽器端之stream polyfill沒有`destroy`,以`destroyStream.mjs`補上(Node沿用內建者).
 7. 來源暫無資料時以事件等待而不反覆讀取(R8-18);使用端未讀取時,緩衝已滿即停止取用資料(R8-20).
 
-**已知界限**: 永不完成之Promise或來源不設時限;以`emitClose: false`建立之來源於失敗時會留下一個不作用之`error`監聽器(沒有`close`可據以移除),且其於等待中被他人銷毀而無錯誤時不發任何事件,無從得知而持續等待;來源只發`close`而不標示已銷毀或已關閉者視為仍可讀.
+**已知界限**: 永不完成之Promise或來源不設時限;以`emitClose: false`建立之來源於失敗時會留下一個不作用之`error`監聽器(沒有`close`可據以移除),且其於等待中被他人銷毀而無錯誤時不發任何事件,無從得知而持續等待;來源只發`close`而不標示已銷毀或已關閉者視為仍可讀;瀏覽器端之stream polyfill沒有`dataEmitted`,已被讀走一部分者無從得知而照讀其餘;讀出後以`unshift`放回者亦視為已被讀走(Node不區分).
 
 **盤點指令**:
 - `git grep -n -e "\.on(" -e "\.once(" -e "removeListener(" -- src/JsonStreamStringify.mjs`(所加之監聽器須各有移除)
 - `git grep -n -e "emit('error'" -- src`(序列化端應為0,只經`destroy`)
 - `git grep -n -e "\.shift(" -e "\.unshift(" -e "\.splice(" -- src`(應為0)
+- `git grep -n -e "instanceof Promise" -- src`(只作為免讀`then`之捷徑,不得據以判定是否為原生Promise)
 
 ## R9 解析端之鍵,過濾設定,選項與錯誤訊息
 
@@ -198,7 +200,11 @@
 3. `filter`: 未給(`undefined`,`null`)為`'$*'`;`[]`為根值(含`0`,`''`,`false`);元素`''`為空字串鍵;其餘給了而無效者同步拋固定訊息.陣列以`Array.isArray`判定並取副本.
 4. `opt`以wsemi之`getOptReader`讀取: 非一般物件或鍵無效視為未給,`debug`為`true`時提示而不含輸入值.
 5. `parse`與`parseByStream`之非字串輸入以`invalid str: must be a string` reject.
-6. 錯誤訊息不含輸入之字元,只含位置: 整份輸入之UTF-8位元組位置(自0起),字元錯誤為該字元,其餘為該token之最後一個位元組,不受分段影響,亦不受其前之多位元組字元是否完整影響(R9-12).`parse`之訊息固定.
+6. 錯誤訊息不含輸入之字元,只含位置: 整份輸入之UTF-8位元組位置(自0起),字元錯誤為該字元,其餘為該token之最後一個位元組,不受分段影響,亦不受其前之多位元組字元是否完整影響(R9-12).`parse`之訊息固定,`parseByStream`退回`JSON.parse`者(R6)同此固定訊息而不含位置.
+7. 片段: 字串與`Uint8Array`(以wsemi之`isu8arr`判定,以同一記憶體區段包成`Buffer`)以外者發固定訊息之`error`而不含輸入值(R9-13).
+8. 正則一律自`lastIndex`為0起比對,比對後還原使用端之`lastIndex`(R9-14);過濾函數回傳thenable者以固定訊息報錯,其拒絕不成為未處理之拒絕(R9-15).
+9. `destroy()`之後(含於`data`等處理函數內)不再處理同一片段之其餘內容與其後之輸入,只發`close`(R9-16).
+10. `write(chunk[, encoding][, callback])`與`end([chunk][, encoding][, callback])`之回呼於呼叫後以`null`或`Error`呼叫一次;`encoding`不使用;`end(undefined)`與`end(null)`為未給片段(R9-17).
 
 | 訊息 | 時機 |
 |---|---|
@@ -207,10 +213,13 @@
 | `Invalid JSON (Unexpected number at position N)` | 不合JSON文法之數字 |
 | `Invalid JSON (Invalid UTF-8 character at position N)` | 無效之UTF-8位元組 |
 | `Invalid JSON (Unexpected end of JSON input)` | 輸入提前結束 |
+| `Invalid JSON (Unexpected chunk: must be a string or Uint8Array)` | 片段之型別不符 |
+| `invalid filter: a function must not return a Promise` | 過濾函數回傳thenable |
+| `stream has ended or was destroyed: the input is ignored` | 只交予`write`,`end`之回呼,不發事件 |
 
-**已知界限**: 一個多位元組字元被切成三段以上之Buffer片段時,jsonparse誤判而報錯(字串片段不受影響).
+**已知界限**: `end()`之後同一時刻之`write`仍不發事件,只由回呼告知;無背壓(`write`之回傳值只反映是否暫停).
 
-**盤點指令**: `git grep -n -e "fail(" -e "setOwnKey(" -- src/JSONStream.mjs`
+**盤點指令**: `git grep -n -e "fail(" -e "stop(" -e "setOwnKey(" -- src/JSONStream.mjs`
 
 ## R10 src之匯入範圍
 

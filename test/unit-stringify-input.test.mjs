@@ -1,5 +1,6 @@
 /* eslint-disable no-new-wrappers */
 import assert from 'assert/strict'
+import vm from 'vm'
 import { spawnSync } from 'child_process'
 import { fileURLToPath } from 'url'
 import json from '../src/WJsonStream.mjs'
@@ -91,7 +92,6 @@ describe('unit-stringify-input', function() {
             if (ref === 'ok') assert.equal(a[1], b[1])
             else assert.equal(a[1], MSG)
         }
-        await assert.rejects(() => json.stringifyByStream(1n), { message: MSG }) //原始值路徑之訊息與stringify相同
         for (let mk of [(x) => ({ a: x }), (x) => [x]]) { //包裝物件與原始值以同一原因失敗
             let [e1, e2] = await Promise.all([1n, Object(1n)].map((x) => json.stringifyByStream(mk(x)).then(() => null, (e) => e)))
             assert.match(e1.message, /bigint/i)
@@ -102,8 +102,6 @@ describe('unit-stringify-input', function() {
         }
         //原因以cause附上, 訊息不含其文字
         let err = await json.stringify(bad).then(() => null, (e) => e)
-        assert.ok(err.cause instanceof Error)
-        err = await json.stringifyByStream(1n).then(() => null, (e) => e)
         assert.ok(err.cause instanceof Error)
     })
 
@@ -249,6 +247,104 @@ describe('unit-stringify-input', function() {
             return x
         })
         assert.deepEqual(paths, [':undefined', ':a', 'a:b', 'a/b:0', 'a/b/0:c'])
+    })
+
+    //R2-24: 根值為Promise(或thenable, 或toJSON回傳者)而解析出沒有JSON可送出之值: createStringifyStream發一次固定訊息之error後close, 不發end與data; stringifyByStream同直接給該值, 為空字串
+    it('should emit a fixed error when the root promise gives a value without JSON form', async function() {
+        let run = (v) => new Promise((resolve) => {
+            let evs = []
+            let s = json.createStringifyStream(v)
+            for (let ev of ['data', 'end']) s.on(ev, () => evs.push(ev))
+            s.on('error', (e) => evs.push(e.message))
+            s.on('close', () => setTimeout(() => resolve(evs), 5))
+        })
+        let f = () => {}
+        f.toJSON = () => Promise.resolve(undefined)
+        let mks = [
+            () => Promise.resolve(undefined),
+            () => Promise.resolve(() => 1),
+            () => Promise.resolve(Symbol('s')),
+            () => Promise.resolve({ toJSON: () => undefined }),
+            () => ({ then: (resolve) => resolve(undefined) }),
+            () => ({ toJSON: () => Promise.resolve(undefined) }),
+            () => f,
+        ]
+        for (let [i, mk] of mks.entries()) {
+            assert.deepEqual(await run(mk()), [MSG], `case ${i}`)
+            assert.equal(await json.stringifyByStream(mk()), '', `case ${i}`)
+        }
+        for (let v of [null, 0, false, '']) assert.equal((await viaCreateStringifyStream(json, Promise.resolve(v))).text, JSON.stringify(v)) //假值有其JSON
+        assert.equal((await viaCreateStringifyStream(json, { a: Promise.resolve(undefined), b: [Promise.resolve(undefined)] })).text, '{"b":[null]}') //內層者同JSON.stringify之成員
+    })
+
+    //R2-25: 根值為有toJSON之函數與BigInt(經原型): toJSON之結果為Promise者等待之, 與createStringifyStream相同; toJSON只讀一次, 以原值為this、空字串為鍵呼叫; stringify(同步)不等待
+    it('should await a promise given by toJSON of a root function or bigint', async function() {
+        let nRead = 0
+        let args = []
+        let f = function() {}
+        Object.defineProperty(f, 'toJSON', {
+            get: () => {
+                nRead++
+                return function(...as) {
+                    args.push(this === f, as)
+                    return Promise.resolve({ a: [1] })
+                }
+            }
+        })
+        assert.equal(await json.stringifyByStream(f), '{"a":[1]}')
+        assert.deepEqual([nRead, args], [1, [true, ['']]])
+        assert.equal((await viaCreateStringifyStream(json, f)).text, '{"a":[1]}')
+        assert.equal(await json.stringify(f), JSON.stringify(f))
+        assert.equal(JSON.stringify(f), '{}')
+        let g = () => {}
+        g.toJSON = vm.runInNewContext('() => [1]') //另一執行環境之函數
+        assert.equal(await json.stringifyByStream(g), JSON.stringify(g))
+        g.toJSON = 1 //不是函數者同沒有toJSON
+        assert.equal(await json.stringifyByStream(g), '')
+        try {
+            // eslint-disable-next-line no-extend-native
+            BigInt.prototype.toJSON = function() {
+                return Promise.resolve(`n${this}`)
+            }
+            for (let v of [0n, 5n]) {
+                assert.equal(await json.stringifyByStream(v), `"n${v}"`)
+                assert.equal((await viaCreateStringifyStream(json, v)).text, `"n${v}"`)
+            }
+        }
+        finally {
+            delete BigInt.prototype.toJSON
+        }
+    })
+
+    //R2-26: stringifyByStream之根值失敗時以原因本身拒絕, 與位於內層者相同, 不同步拋錯; 原因為假值者改以固定訊息之Error回報(createStringifyStream之同步拋錯亦同)
+    it('should reject with the reason itself when the root value fails', async function() {
+        let reason = (v) => json.stringifyByStream(v).then(() => null, (e) => e)
+        let boom = new Error('boom')
+        let mk = (x) => Object.assign(() => {}, {
+            toJSON() {
+                throw x
+            }
+        })
+        let getter = Object.defineProperty(() => {}, 'toJSON', {
+            get() {
+                throw boom
+            }
+        })
+        let rej = () => Object.assign(() => {}, { toJSON: () => Promise.reject(boom) })
+        for (let v of [mk(boom), { x: mk(boom) }, { toJSON: mk(boom).toJSON }, getter, rej(), { x: rej() }]) {
+            assert.ok(await reason(v) === boom)
+        }
+        assert.deepEqual([(await reason(1n)).message, (await reason(1n)).cause], [(await reason({ a: 1n })).message, undefined])
+        for (let x of [undefined, null, 0, '']) {
+            for (let v of [mk(x), { toJSON: mk(x).toJSON }]) {
+                let e = await reason(v)
+                assert.deepEqual([e instanceof Error, e.message], [true, MSG], String(x))
+                assert.throws(() => json.createStringifyStream(v), { message: MSG }, String(x))
+            }
+        }
+        let { proxy, revoke } = Proxy.revocable(() => {}, {})
+        revoke()
+        assert.ok(await reason(proxy) instanceof TypeError)
     })
 
 })
