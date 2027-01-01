@@ -171,7 +171,7 @@
 - 對拍之種子固定(R2-8、R2-9用20261206,R1-4用7,R3-7用31,R3-8用32),語料須自證鑑別力: R1-5、R2-9、R3-9各以植入之差異驗證同一語料抓得到。
 - 修前紅: 以只複製檔案之鏡像根(修前`src/`加新測試),`npx mocha --no-parallel`逐檔跑;載入失敗與斷言失敗分列。
 - 全套指令: `npm test`(`mocha --parallel "test/*.test.mjs" --timeout 180000`);無e2e、無外部連線;瀏覽器端以建置出之UMD於Playwright自帶之headless shell實測(一次性,未入測試)。
-- 改動範圍 → 測試檔: `intoStream.mjs`→R1;`from2.mjs`→R1、R10;`JsonStreamStringify.mjs`/`destroyStream.mjs`→R2、R8;`onNativePromise.mjs`→R8、R9;`JSONStream.mjs`/`through.mjs`→R1、R3、R9;`WJsonStream.mjs`→全部。皆為非瀏覽器測試,一律全跑。
+- 改動範圍 → 測試檔: `intoStream.mjs`→R1;`from2.mjs`→R1、R10;`JsonStreamStringify.mjs`/`destroyStream.mjs`→R2、R8;`onNativePromise.mjs`→R8;`JSONStream.mjs`/`through.mjs`→R1、R3、R9;`WJsonStream.mjs`→全部。皆為非瀏覽器測試,一律全跑。
 
 ## R8 序列化之失敗出口與來源串流之收尾
 
@@ -180,7 +180,7 @@
 2. 來源串流於加入時與每次等待前以`getSourceError`判斷: 已出錯者以其原因失敗;已結束,已銷毀(或已關閉)而未結束者以固定訊息失敗;流動中(他人正在讀)者失敗而不改變其狀態.尚未由本輸出讀取者另以`getUnreadError`判斷: 已有資料被他人讀走者(Node之`readableDidRead`,取自`_readableState.dataEmitted`)以固定訊息失敗(R8-21).不得在不會再有事件之來源上等待.
 3. 資料內之來源於走到其所在物件時即登記`error`監聽並檢查(不待輪到),登記時已不可讀,已被讀走一部分或其後出錯者即整體失敗,不等前面之成員完成(R8-22);多個者以資料中之最前者為原因;由存取器,`toJSON`或`replacer`取得者亦同(R8-14,R8-19).流動中而尚未送出資料者於輪到時判斷.登記之走訪不觸發存取器,不進入包裝物件與有`toJSON`或`then`之物件(其內之串流不會被序列化),亦不逐一走訪型別陣列之元素(R8-26).
 4. 成功,失敗,銷毀三種結束皆經`release`: 移除本套件所加之全部監聽器;未讀完而結束者銷毀來源(流動中者除外),來源自己之`destroy`拋錯不影響原因與其他來源.資料內尚未取用之原生Promise與等待中之Promise,其後才解析出之來源一併銷毀(`releasePromise`,R8-25);尚未輪到之自訂thenable不呼叫其`then`.
-5. 輸出銷毀後不再取用資料(`toJSON`,存取器不再被呼叫),不再發`data`,`end`,`readable`,`error`;於任一`data`處理函數內銷毀者,`addToStack`於送出後重查`stopped`,堆疊不留資料(R8-24).資料內其後才拒絕之Promise不成為未處理之拒絕: 原生Promise以`onNativePromise`判定(`Promise.prototype.then.call`不拋錯者,含另一執行環境者,R8-23),不以`instanceof`判定.
+5. 輸出銷毀後不再取用資料(`toJSON`,存取器不再被呼叫),不再發`data`,`end`,`readable`,`error`;於任一`data`處理函數內銷毀者,`addToStack`於送出後重查`stopped`,堆疊不留資料(R8-24).資料內其後才拒絕之Promise不成為未處理之拒絕: 原生Promise以`onNativePromise`判定(`Promise.prototype.then.call`不拋錯者,含另一執行環境者,R8-23),不以`instanceof`判定.此處之兩個呼叫不改用wsemi`pm2resolve`(2027-01-01): `eachSource`以回傳值分辨是否為原生Promise,`releasePromise`以成功處理取得其後解析出之來源並銷毀;`pm2resolve`兩者皆不提供.只標記拒絕者用`pm2resolve`(R9規則8).
 6. 瀏覽器端之stream polyfill沒有`destroy`,以`destroyStream.mjs`補上(Node沿用內建者).
 7. 來源暫無資料時以事件等待而不反覆讀取(R8-18);使用端未讀取時,緩衝已滿即停止取用資料(R8-20).
 
@@ -202,7 +202,7 @@
 5. `parse`與`parseByStream`之非字串輸入以`invalid str: must be a string` reject.
 6. 錯誤訊息不含輸入之字元,只含位置: 整份輸入之UTF-8位元組位置(自0起),字元錯誤為該字元,其餘為該token之最後一個位元組,不受分段影響,亦不受其前之多位元組字元是否完整影響(R9-12).`parse`之訊息固定,`parseByStream`退回`JSON.parse`者(R6)同此固定訊息而不含位置.
 7. 片段: 字串與`Uint8Array`(以wsemi之`isu8arr`判定,以同一記憶體區段包成`Buffer`)以外者發固定訊息之`error`而不含輸入值(R9-13).
-8. 正則一律自`lastIndex`為0起比對,比對後還原使用端之`lastIndex`(R9-14);過濾函數回傳thenable者以固定訊息報錯,其拒絕不成為未處理之拒絕(R9-15).
+8. 正則一律自`lastIndex`為0起比對,比對後還原使用端之`lastIndex`(R9-14);過濾函數回傳thenable者以固定訊息報錯,其拒絕不成為未處理之拒絕(R9-15): 報錯之前以wsemi`pm2resolve(() => r)()`標記而不等待,只有`then`之物件其`then`不被呼叫.盤點: `git grep --untracked -nE "onNativePromise\(|pm2resolve\(" -- src`命中4處(2027-01-01): 定義1,`JsonStreamStringify.mjs` 2(維持,理由見R8規則5),`JSONStream.mjs` 1(`pm2resolve`).
 9. `destroy()`之後(含於`data`等處理函數內)不再處理同一片段之其餘內容與其後之輸入,只發`close`(R9-16).
 10. `write(chunk[, encoding][, callback])`與`end([chunk][, encoding][, callback])`之回呼於呼叫後以`null`或`Error`呼叫一次;`encoding`不使用;`end(undefined)`與`end(null)`為未給片段(R9-17).
 

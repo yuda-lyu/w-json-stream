@@ -5,7 +5,7 @@ import setOwnKey from 'wsemi/src/setOwnKey.mjs'
 import isu8arr from 'wsemi/src/isu8arr.mjs'
 import isThenable from 'wsemi/src/isThenable.mjs'
 import through from './through.mjs' //統一使用stream, 並改寫為es6, 避免重複減少打包體積
-import onNativePromise from './onNativePromise.mjs'
+import pm2resolve from 'wsemi/src/pm2resolve.mjs'
 
 
 // let bufferFrom = Buffer.from && Buffer.from !== Uint8Array.from
@@ -92,7 +92,7 @@ function parse(path, map, onRoot, withKey) {
         else if (typeof x === 'function') {
             let r = x(y)
             if (isThenable(r)) { //Promise恆為真值, 視為結果則全部選中
-                onNativePromise(r)
+                pm2resolve(() => r)() //不等待, 只使其拒絕不成為未處理之拒絕
                 stop(new Error('invalid filter: a function must not return a Promise'))
                 return false
             }
